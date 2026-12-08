@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:match_predictor/main.dart';
 import 'package:match_predictor/markets.dart';
+import 'package:match_predictor/model.dart';
 import 'package:match_predictor/models.dart';
 import 'package:match_predictor/screens/match_page.dart';
 import 'package:match_predictor/store.dart';
@@ -35,22 +36,36 @@ MatchRecord sample(
       ..htA = 0;
   }
   final p = predict(h, a, lh, la);
-  final picks = appPicks(p, 1.2, 2.2);
+  // Fake bookmaker odds for the first match, none for the others.
+  final prices = id == 1
+      ? {for (final m in p.markets) m.id: 1 / (m.p * 1.05)}
+      : <String, double>{};
+  final now = DateTime.now();
+  final picks = chooseAppBets(p, prices, 1.2, 2.2);
   final r = MatchRecord(
     fx: fx,
     lh: lh,
     la: la,
+    lhStats: lh,
+    laStats: la,
     why: ['$h at home: 2.1 goals per game.'],
-    app: picks.map((m) => Bet(m.id, m.label, m.p)).toList(),
+    app: picks.map((m) => Bet(m.id, m.label, m.p, odds: prices[m.id])).toList(),
+    quotes: {
+      for (final e in prices.entries)
+        e.key: Quote(e.value, e.value * 1.1, now, now),
+    },
   );
   if (finished) {
-    r.you = Bet(
-      'BTTS_Y',
-      'Both teams score: yes',
-      p.byId('BTTS_Y')!.p,
-      odds: 1.9,
-      myPct: 60,
+    r.picks.add(
+      Bet(
+        'BTTS_Y',
+        'Both teams score: yes',
+        p.byId('BTTS_Y')!.p,
+        odds: 1.9,
+        myPct: 60,
+      ),
     );
+    r.best = Bet('O1.5', 'Total goals: Over 1.5', 0.75, odds: 1.4);
     for (final b in r.allBets) {
       b.won = settle(b.marketId, 2, 1, 1, 0);
     }
@@ -122,33 +137,26 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
-      Finder chip(String g) =>
-          find.descendant(of: find.byType(ChoiceChip), matching: find.text(g));
-      await tester.scrollUntilVisible(chip('Win'), 300, scrollable: pageScroll);
-      await tester.pumpAndSettle();
-      final chipScroll = find.descendant(
-        of: find.byKey(const Key('groupChips')),
-        matching: find.byType(Scrollable),
-      );
-      for (final g in ['Total', 'Team totals', 'Handicap', 'BTTS', 'Win']) {
-        await tester.scrollUntilVisible(
-          chip(g),
-          g == 'Win' ? -100 : 100,
-          scrollable: chipScroll,
-        );
+      // Choose your picks with the option buttons.
+      for (final id in ['X', 'BTTS_Y', 'E:-1:1', 'AU1.5', 'GBH_Y']) {
+        final opt = find.byKey(Key('opt:$id'));
+        await tester.scrollUntilVisible(opt, 300, scrollable: pageScroll);
         await tester.pumpAndSettle();
-        await tester.tap(chip(g));
+        await tester.tap(opt);
         await tester.pumpAndSettle();
       }
-      await tester.scrollUntilVisible(
-        find.text('Draw'),
-        300,
-        scrollable: pageScroll,
+      expect(
+        app.records[1]!.picks.map((b) => b.marketId),
+        containsAll(['X', 'BTTS_Y', 'E:-1:1', 'AU1.5', 'GBH_Y']),
       );
+      expect(app.records[1]!.picks.first.odds, isNotNull);
+      final decide = find.text('Make the best decision');
+      await tester.scrollUntilVisible(decide, -300, scrollable: pageScroll);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Draw'));
+      await tester.tap(decide);
       await tester.pumpAndSettle();
-      expect(app.records[1]!.you?.marketId, 'X');
+      expect(app.records[1]!.best, isNotNull);
+      expect(find.textContaining('Best decision: '), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Explain with AI'),
         300,

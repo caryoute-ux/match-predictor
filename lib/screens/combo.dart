@@ -15,34 +15,23 @@ class ComboScreen extends StatefulWidget {
 class _ComboScreenState extends State<ComboScreen> {
   Set<int>? chosen;
   bool touched = false;
-  final odds = TextEditingController();
-
-  @override
-  void dispose() {
-    odds.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
-        final cands = <(MatchRecord, Market)>[];
-        for (final r in [...app.matchesOn(0), ...app.matchesOn(1)]) {
-          if (r.fx.started) continue;
-          final m = comboPick(app.predictionFor(r));
-          if (m != null) cands.add((r, m));
-        }
+        final cands = app.comboCandidates();
         if (chosen == null || (!touched && chosen!.isEmpty)) {
-          chosen = ([...cands]..sort((a, b) => b.$2.p.compareTo(a.$2.p)))
-              .take(3)
-              .map((c) => c.$1.fx.id)
-              .toSet();
+          chosen = cands.take(3).map((c) => c.$1.fx.id).toSet();
         }
         chosen!.removeWhere((id) => !cands.any((c) => c.$1.fx.id == id));
         final legs = cands.where((c) => chosen!.contains(c.$1.fx.id)).toList();
         final prob = legs.fold(1.0, (s, c) => s * c.$2.p);
+        final allReal = legs.every(
+          (c) => c.$3 != null && !c.$2.id.startsWith('GBH'),
+        );
+        final comboOdds = legs.fold(1.0, (s, c) => s * (c.$3 ?? c.$2.fairOdds));
         return Scaffold(
           appBar: AppBar(title: const Text('Combo')),
           body: ListView(
@@ -66,8 +55,12 @@ class _ComboScreenState extends State<ComboScreen> {
                   Expanded(
                     child: _big(
                       context,
-                      legs.isEmpty ? '–' : (1 / prob).toStringAsFixed(2),
-                      'fair odds',
+                      legs.isEmpty
+                          ? '–'
+                          : '${allReal ? '' : '≈'}${comboOdds.toStringAsFixed(2)}',
+                      allReal
+                          ? '${app.settings.bookmaker} odds'
+                          : 'odds (≈ = no bookmaker odds)',
                     ),
                   ),
                 ],
@@ -92,7 +85,7 @@ class _ComboScreenState extends State<ComboScreen> {
                     'No safe picks in the matches that have not started yet.',
                   ),
                 ),
-              for (final (r, m) in cands)
+              for (final (r, m, price) in cands)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   value: chosen!.contains(r.fx.id),
@@ -105,26 +98,13 @@ class _ComboScreenState extends State<ComboScreen> {
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   subtitle: Text(
-                    '${m.label}\n${fmtDate(r.fx.kickoff)} ${fmtTime(r.fx.kickoff)} · ${pct(m.p)} · fair odds ${m.fairOdds.toStringAsFixed(2)}',
+                    '${m.label}\n${fmtDate(r.fx.kickoff)} ${fmtTime(r.fx.kickoff)} · ${pct(m.p)} · ${price == null ? 'fair odds ≈${m.fairOdds.toStringAsFixed(2)}' : 'odds ${price.toStringAsFixed(2)}'}',
                   ),
                   isThreeLine: true,
                 ),
               const SizedBox(height: 8),
               Row(
                 children: [
-                  SizedBox(
-                    width: 130,
-                    child: TextField(
-                      controller: odds,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(
-                        labelText: 'Combo odds you got',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
                   Expanded(
                     child: FilledButton(
                       onPressed: legs.isEmpty
@@ -132,24 +112,18 @@ class _ComboScreenState extends State<ComboScreen> {
                           : () {
                               app.combos.insert(
                                 0,
-                                Combo(
-                                  DateTime.now(),
-                                  [
-                                    for (final (r, m) in legs)
-                                      ComboLeg(
-                                        r.fx.id,
-                                        m.id,
-                                        m.label,
-                                        '${r.fx.home} – ${r.fx.away}',
-                                        m.p,
-                                      ),
-                                  ],
-                                  odds: double.tryParse(
-                                    odds.text.replaceAll(',', '.'),
-                                  ),
-                                ),
+                                Combo(DateTime.now(), [
+                                  for (final (r, m, price) in legs)
+                                    ComboLeg(
+                                      r.fx.id,
+                                      m.id,
+                                      m.label,
+                                      '${r.fx.home} – ${r.fx.away}',
+                                      m.p,
+                                      odds: price,
+                                    ),
+                                ], odds: allReal ? comboOdds : null),
                               );
-                              odds.clear();
                               app.changed();
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
@@ -210,7 +184,7 @@ class _ComboScreenState extends State<ComboScreen> {
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
-              OddsBox(c.odds ?? 1 / c.prob),
+              OddsBox(c.odds ?? 1 / c.prob, estimated: c.odds == null),
             ],
           ),
           for (final l in c.legs)

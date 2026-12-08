@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
+import '../model.dart';
 import '../models.dart';
 import '../store.dart';
 import '../widgets.dart';
@@ -43,7 +44,7 @@ class HistoryScreen extends StatelessWidget {
               const SizedBox(height: 10),
               for (final pair in [
                 ['App', 'You'],
-                ['Together', 'Combos'],
+                ['Best', 'Combos'],
               ])
                 IntrinsicHeight(
                   child: Row(
@@ -61,7 +62,7 @@ class HistoryScreen extends StatelessWidget {
                 ),
               const SizedBox(height: 6),
               Text(
-                'Units count only bets where you typed the odds. ${waiting > 0 ? '$waiting of your matches are waiting for results.' : ''}',
+                'Units use the bookmaker odds the app saw before kick-off. ${waiting > 0 ? '$waiting of your matches are waiting for results.' : ''}',
                 style: TextStyle(
                   fontSize: 13,
                   color: Theme.of(context).hintColor,
@@ -78,6 +79,8 @@ class HistoryScreen extends StatelessWidget {
                     ),
                   ),
                 ),
+              const SizedBox(height: 18),
+              _learnCard(context),
               if (g.isNotEmpty) ...[
                 const SizedBox(height: 18),
                 const Text(
@@ -126,6 +129,82 @@ class HistoryScreen extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+
+  Widget _learnCard(BuildContext context) {
+    final l = app.learned;
+    final hint = TextStyle(fontSize: 13, color: Theme.of(context).hintColor);
+    Widget cal(String who, List<CalRow> rows) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 8),
+        Text(who, style: const TextStyle(fontWeight: FontWeight.w600)),
+        for (final c in rows)
+          Text(
+            '${c.range}: said ${(c.avg * 100).round()}% → won ${c.won}/${c.n} (${(c.won * 100 / c.n).round()}%)',
+            style: const TextStyle(fontSize: 14),
+          ),
+      ],
+    );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'What the app learned',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Trust in bookmaker odds: ${(l.wMarket * 100).round()}%, statistics: ${(100 - l.wMarket * 100).round()}%',
+            ),
+            Text(
+              l.marketLearned
+                  ? 'Learned from ${l.nMatches} finished matches.'
+                  : 'Starts learning after 30 finished matches with odds (now ${l.nMatches}).',
+              style: hint,
+            ),
+            if (l.lossStats != null && l.lossMarket != null)
+              Text(
+                'Error score (lower is better): statistics ${l.lossStats!.toStringAsFixed(3)}, odds ${l.lossMarket!.toStringAsFixed(3)}, mix ${l.lossBlend!.toStringAsFixed(3)}',
+                style: hint,
+              ),
+            const SizedBox(height: 6),
+            Text('Trust in your %: ${(l.wUser * 100).round()}%'),
+            Text(
+              l.userLearned
+                  ? 'Learned from ${l.nUserBets} of your scales.'
+                  : 'Starts learning after 20 finished bets where you moved "You" (now ${l.nUserBets}).',
+              style: hint,
+            ),
+            if (l.clvN > 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Our odds were better than the last odds before kick-off in ${l.clvBeat}/${l.clvN} bets (average ${signedPct(l.clvAvg)}). Above 50% means we bet at good moments.',
+              ),
+            ],
+            if (l.steamN > 0)
+              Text(
+                'Odds dropped 8%+ before the match: won ${l.steamWon}/${l.steamN}.',
+              ),
+            if (l.driftN > 0)
+              Text(
+                'Odds went up 8%+ before the match: won ${l.driftWon}/${l.driftN}.',
+              ),
+            if (l.appCal.isNotEmpty) cal('Are my chances honest?', l.appCal),
+            if (l.userCal.isNotEmpty)
+              cal('Are your chances honest?', l.userCal),
+            const SizedBox(height: 6),
+            Text(
+              'The AI gets all this in every chat, with the last lessons.',
+              style: hint,
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -233,8 +312,8 @@ class HistoryScreen extends StatelessWidget {
             style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
           ),
           for (final b in r.app) line('App', hot, b),
-          if (r.you != null) line('You', youBlue, r.you!),
-          if (r.our != null) line('Together', ourPurple, r.our!),
+          for (final b in r.picks) line('You', youBlue, b),
+          if (r.best != null) line('Best', ourPurple, r.best!),
           if (r.lesson != null)
             Container(
               margin: const EdgeInsets.only(top: 8),

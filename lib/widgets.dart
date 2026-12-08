@@ -33,7 +33,8 @@ Tag confTag(double p) {
 
 class OddsBox extends StatelessWidget {
   final double odds;
-  const OddsBox(this.odds, {super.key});
+  final bool estimated; // no bookmaker odds: "≈" and grey
+  const OddsBox(this.odds, {super.key, this.estimated = false});
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
@@ -42,9 +43,42 @@ class OddsBox extends StatelessWidget {
       borderRadius: BorderRadius.circular(6),
     ),
     child: Text(
-      odds.toStringAsFixed(2),
-      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+      '${estimated ? '≈' : ''}${odds.toStringAsFixed(2)}',
+      style: TextStyle(
+        fontWeight: FontWeight.w700,
+        fontSize: 14,
+        color: estimated ? Theme.of(context).hintColor : null,
+      ),
     ),
+  );
+}
+
+/// Odds movement since the app first saw them: "↓ was 1.80".
+Widget moveTag(BuildContext context, Quote? q) {
+  if (q == null || q.move.abs() < 0.03) return const SizedBox.shrink();
+  final down = q.move < 0;
+  final strong = q.move.abs() >= 0.08;
+  return Text(
+    '${down ? '↓' : '↑'} was ${q.open.toStringAsFixed(2)}${strong && down ? ' · money coming' : ''}',
+    style: TextStyle(
+      fontSize: 13,
+      fontWeight: strong ? FontWeight.w700 : FontWeight.normal,
+      color: strong
+          ? (down ? Colors.green.shade700 : hot)
+          : Theme.of(context).hintColor,
+    ),
+  );
+}
+
+/// "Value +6%" when chance × odds is above 1.
+Widget valueTag(double p, double? odds) {
+  if (odds == null) return const SizedBox.shrink();
+  final v = p * odds - 1;
+  if (v < 0.02) return const SizedBox.shrink();
+  return Tag(
+    'Value +${(v * 100).round()}%',
+    bg: Colors.green.withValues(alpha: 0.18),
+    fg: Colors.green.shade800,
   );
 }
 
@@ -128,7 +162,7 @@ class SliderScale extends StatelessWidget {
 }
 
 Color roleColor(String role) =>
-    role == 'you' ? youBlue : (role == 'our' ? ourPurple : hot);
+    role == 'you' ? youBlue : (role == 'best' ? ourPurple : hot);
 
 String fmtTime(DateTime utc) {
   final k = utc.toLocal();

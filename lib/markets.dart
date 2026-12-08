@@ -18,22 +18,61 @@ double overLine(double l, double line) {
   return 1 - c;
 }
 
+/// Dixon-Coles correction: real football has a few more 0-0 and 1-1 results
+/// and fewer 1-0 / 0-1 than a plain Poisson model.
+const dcRho = -0.08;
+
+double _dc(int i, int j, double lh, double la) {
+  if (i == 0 && j == 0) return 1 - lh * la * dcRho;
+  if (i == 0 && j == 1) return 1 + lh * dcRho;
+  if (i == 1 && j == 0) return 1 + la * dcRho;
+  if (i == 1 && j == 1) return 1 - dcRho;
+  return 1;
+}
+
+/// Score table: chance of every score from 0-0 to 10-10.
+List<List<double>> scoreGrid(double lh, double la) {
+  final g = List.generate(11, (_) => List.filled(11, 0.0));
+  double sum = 0;
+  for (int i = 0; i <= 10; i++) {
+    for (int j = 0; j <= 10; j++) {
+      final p = poisson(lh, i) * poisson(la, j) * _dc(i, j, lh, la);
+      g[i][j] = p;
+      sum += p;
+    }
+  }
+  for (final r in g) {
+    for (int j = 0; j < r.length; j++) {
+      r[j] /= sum;
+    }
+  }
+  return g;
+}
+
+/// One pick, like "Both teams to score: Yes".
 class Market {
   final String id;
-  final String label;
-  final String group;
-  final double p;
-  const Market(this.id, this.label, this.group, this.p);
+  final String section; // like "Both teams to score"
+  final String short; // like "Yes"
+  final double p; // the model's chance
+  const Market(this.id, this.section, this.short, this.p);
+  String get label => '$section: $short';
   double get fairOdds => 1 / p;
 }
 
-const groups = ['Win', 'Total', 'Team totals', 'Handicap', 'BTTS'];
+/// Sections in the order of a betting app.
+class Section {
+  final String title;
+  final List<List<Market>> rows;
+  const Section(this.title, this.rows);
+}
 
 class Prediction {
   final double lh, la;
   final double home, draw, away;
   final int likelyH, likelyA;
-  final List<Market> markets;
+  final List<Section> sections;
+  final Map<String, Market> byIdMap;
   Prediction(
     this.lh,
     this.la,
@@ -42,26 +81,42 @@ class Prediction {
     this.away,
     this.likelyH,
     this.likelyA,
-    this.markets,
-  );
-  Market? byId(String id) {
-    for (final m in markets) {
-      if (m.id == id) return m;
-    }
-    return null;
-  }
+    this.sections,
+  ) : byIdMap = {
+        for (final s in sections)
+          for (final r in s.rows)
+            for (final m in r) m.id: m,
+      };
+  Market? byId(String id) => byIdMap[id];
+  Iterable<Market> get markets => byIdMap.values;
 }
 
 /// First half has about 45% of goals.
 const firstHalfShare = 0.45;
+const totalLines = [0.5, 1.5, 2.5, 3.5, 4.5];
+const teamLines = [0.5, 1.5, 2.5];
+const handicaps = [-2, -1, 1, 2];
+
+String sgn(int h) => h > 0 ? '+$h' : '−${h.abs()}';
+
+/// The short name of a team for buttons: "Real Betis" -> "Betis".
+String shortName(String n) {
+  final w = n.split(' ').where((x) => x.length > 2).toList();
+  if (n.length <= 12 || w.isEmpty) return n;
+  return w.last;
+}
 
 Prediction predict(String home, String away, double lh, double la) {
+  final g = scoreGrid(lh, la);
   double w = 0, d = 0, x = 0, btts = 0, best = 0;
   int bh = 0, ba = 0;
   final diff = <int, double>{};
+  final hGoals = List.filled(11, 0.0),
+      aGoals = List.filled(11, 0.0),
+      tot = List.filled(21, 0.0);
   for (int i = 0; i <= 10; i++) {
     for (int j = 0; j <= 10; j++) {
-      final p = poisson(lh, i) * poisson(la, j);
+      final p = g[i][j];
       if (i > j) {
         w += p;
       } else if (i == j) {
@@ -71,6 +126,9 @@ Prediction predict(String home, String away, double lh, double la) {
       }
       if (i > 0 && j > 0) btts += p;
       diff[i - j] = (diff[i - j] ?? 0) + p;
+      hGoals[i] += p;
+      aGoals[j] += p;
+      tot[i + j] += p;
       if (p > best) {
         best = p;
         bh = i;
@@ -78,81 +136,91 @@ Prediction predict(String home, String away, double lh, double la) {
       }
     }
   }
+  double over(List<double> dist, double line) {
+    double s = 0;
+    for (int k = line.ceil(); k < dist.length; k++) {
+      s += dist[k];
+    }
+    return s;
+  }
+
   double dsum(bool Function(int) f) =>
       diff.entries.where((e) => f(e.key)).fold(0.0, (s, e) => s + e.value);
   final t = lh + la;
   final both =
       (1 - poisson(t * firstHalfShare, 0)) *
       (1 - poisson(t * (1 - firstHalfShare), 0));
-  final m = <Market>[
-    Market('1', '$home win', 'Win', w),
-    Market('X', 'Draw', 'Win', d),
-    Market('2', '$away win', 'Win', x),
-    Market('1X', '$home or draw', 'Win', w + d),
-    Market('X2', '$away or draw', 'Win', x + d),
-    Market('12', '$home or $away', 'Win', w + x),
+  final H = shortName(home), A = shortName(away);
+
+  List<List<Market>> ou(
+    String pre,
+    String sec,
+    List<double> dist,
+    List<double> lines,
+  ) => [
+    for (final l in lines)
+      [
+        Market('${pre}O$l', sec, 'Over $l', over(dist, l)),
+        Market('${pre}U$l', sec, 'Under $l', 1 - over(dist, l)),
+      ],
   ];
-  for (final l in [1.5, 2.5, 3.5]) {
-    final o = overLine(t, l);
-    m.add(Market('O$l', 'Over $l goals', 'Total', o));
-    m.add(Market('U$l', 'Under $l goals', 'Total', 1 - o));
-  }
-  for (final side in ['H', 'A']) {
-    final name = side == 'H' ? home : away;
-    final l = side == 'H' ? lh : la;
-    m.add(
-      Market('${side}O0.5', '$name over 0.5', 'Team totals', overLine(l, 0.5)),
-    );
-    m.add(
-      Market('${side}O1.5', '$name over 1.5', 'Team totals', overLine(l, 1.5)),
-    );
-    m.add(
-      Market(
-        '${side}U1.5',
-        '$name under 1.5',
-        'Team totals',
-        1 - overLine(l, 1.5),
-      ),
-    );
-  }
-  // European handicap: the favourite gets -1 and -2.
-  final favHome = lh >= la;
-  final fav = favHome ? home : away, und = favHome ? away : home;
-  final s = favHome ? 'H' : 'A';
-  final sg = favHome ? 1 : -1;
-  for (final hcap in [1, 2]) {
-    m.add(
-      Market(
-        'EH:$s:$hcap:F',
-        '$fav −$hcap (wins by ${hcap + 1} or more)',
-        'Handicap',
-        dsum((k) => sg * k > hcap),
-      ),
-    );
-    m.add(
-      Market(
-        'EH:$s:$hcap:D',
-        'Handicap draw (−$hcap): $fav wins by exactly $hcap',
-        'Handicap',
-        dsum((k) => sg * k == hcap),
-      ),
-    );
-    m.add(
-      Market(
-        'EH:$s:$hcap:U',
-        hcap == 1
-            ? '$und +1 (draw or win)'
-            : '$und +2 (draw, win, or lose by 1)',
-        'Handicap',
-        dsum((k) => sg * k < hcap),
-      ),
-    );
-  }
-  m.add(Market('BTTS_Y', 'Both teams score: yes', 'BTTS', btts));
-  m.add(Market('BTTS_N', 'Both teams score: no', 'BTTS', 1 - btts));
-  m.add(Market('GBH_Y', 'Goal in both halves: yes', 'BTTS', both));
-  m.add(Market('GBH_N', 'Goal in both halves: no', 'BTTS', 1 - both));
-  return Prediction(lh, la, w, d, x, bh, ba, m);
+
+  final sections = [
+    Section('Win', [
+      [
+        Market('1', 'Win', H, w),
+        Market('X', 'Win', 'Draw', d),
+        Market('2', 'Win', A, x),
+      ],
+    ]),
+    Section('Double chance', [
+      [
+        Market('1X', 'Double chance', '$H or draw', w + d),
+        Market('X2', 'Double chance', '$A or draw', x + d),
+        Market('12', 'Double chance', '$H or $A', w + x),
+      ],
+    ]),
+    Section('Both teams to score', [
+      [
+        Market('BTTS_Y', 'Both teams to score', 'Yes', btts),
+        Market('BTTS_N', 'Both teams to score', 'No', 1 - btts),
+      ],
+    ]),
+    Section('Goal in each half', [
+      [
+        Market('GBH_Y', 'Goal in each half', 'Yes', both),
+        Market('GBH_N', 'Goal in each half', 'No', 1 - both),
+      ],
+    ]),
+    Section('Total goals', ou('', 'Total goals', tot, totalLines)),
+    Section('Total $home', ou('H', 'Total $home', hGoals, teamLines)),
+    Section('Total $away', ou('A', 'Total $away', aGoals, teamLines)),
+    Section('Handicap', [
+      for (final h in handicaps)
+        [
+          // The handicap is given to the home team: (−1) = home must win by 2+.
+          Market(
+            'E:$h:1',
+            'Handicap',
+            '$H (${sgn(h)})',
+            dsum((k) => k + h > 0),
+          ),
+          Market(
+            'E:$h:X',
+            'Handicap',
+            'Draw (${sgn(h)})',
+            dsum((k) => k + h == 0),
+          ),
+          Market(
+            'E:$h:2',
+            'Handicap',
+            '$A (${sgn(-h)})',
+            dsum((k) => k + h < 0),
+          ),
+        ],
+    ]),
+  ];
+  return Prediction(lh, la, w, d, x, bh, ba, sections);
 }
 
 /// Did the bet win? null = cannot decide (for example, no half-time score).
@@ -182,18 +250,17 @@ bool? settle(String id, int h, int a, int? hh, int? ha) {
       final yes = first > 0 && second > 0;
       return id == 'GBH_Y' ? yes : !yes;
   }
+  if (id.startsWith('E:')) {
+    final p = id.split(':');
+    final d = h - a + int.parse(p[1]);
+    return p[2] == '1' ? d > 0 : (p[2] == 'X' ? d == 0 : d < 0);
+  }
   if (id.startsWith('EH:')) {
+    // Old format from version 1.
     final p = id.split(':');
     final hcap = int.parse(p[2]);
     final d = (p[1] == 'H' ? h - a : a - h) - hcap;
-    switch (p[3]) {
-      case 'F':
-        return d > 0;
-      case 'D':
-        return d == 0;
-      default:
-        return d < 0;
-    }
+    return p[3] == 'F' ? d > 0 : (p[3] == 'D' ? d == 0 : d < 0);
   }
   final team = RegExp(r'^([HA])([OU])([\d.]+)$').firstMatch(id);
   if (team != null) {
@@ -209,39 +276,15 @@ bool? settle(String id, int h, int a, int? hh, int? ha) {
   return null;
 }
 
+/// Bet type, used for "who is better at what".
 String groupOf(String id) {
-  if (['1', 'X', '2', '1X', 'X2', '12'].contains(id)) return 'Win';
-  if (id.startsWith('EH:')) return 'Handicap';
-  if (id.startsWith('BTTS') || id.startsWith('GBH')) return 'BTTS';
+  if (['1', 'X', '2'].contains(id)) return 'Win';
+  if (['1X', 'X2', '12'].contains(id)) return 'Double chance';
+  if (id.startsWith('E:') || id.startsWith('EH:')) return 'Handicap';
+  if (id.startsWith('BTTS')) return 'Both teams to score';
+  if (id.startsWith('GBH')) return 'Goal in each half';
   if (id.startsWith('H') || id.startsWith('A')) return 'Team totals';
-  return 'Total';
-}
-
-/// The app's own bets: the safest pick in the odds range, plus one with
-/// bigger odds (1.50 or more) from another bet type, if it is good enough.
-List<Market> appPicks(Prediction p, double lo, double hi) {
-  final inRange =
-      p.markets
-          .where((m) => m.fairOdds >= lo - 0.001 && m.fairOdds <= hi + 0.001)
-          .toList()
-        ..sort((a, b) => b.p.compareTo(a.p));
-  if (inRange.isEmpty) return [];
-  final first = inRange.first;
-  final out = [first];
-  for (final m in inRange) {
-    if (m.group != first.group && m.fairOdds >= 1.5 && m.p >= 0.5) {
-      out.add(m);
-      break;
-    }
-  }
-  return out;
-}
-
-/// The safest pick for a combo: fair odds about 1.19 to 1.43.
-Market? comboPick(Prediction p) {
-  final c = p.markets.where((m) => m.p >= 0.70 && m.p <= 0.84).toList()
-    ..sort((a, b) => b.p.compareTo(a.p));
-  return c.isEmpty ? null : c.first;
+  return 'Total goals';
 }
 
 String confidence(double p) =>

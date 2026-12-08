@@ -1,12 +1,25 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart' show ChangeNotifier;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
 import 'markets.dart';
+import 'model.dart';
 import 'models.dart';
+import 'odds.dart';
+
+const betGroups = [
+  'Win',
+  'Double chance',
+  'Handicap',
+  'Both teams to score',
+  'Goal in each half',
+  'Team totals',
+  'Total goals',
+];
 
 /// The whole app state. Saved as one JSON file on the phone.
 class AppState extends ChangeNotifier {
@@ -19,6 +32,19 @@ class AppState extends ChangeNotifier {
   Map<String, int> statsTime = {};
   List<NewsItem> news = [];
   DateTime? newsTime;
+
+  // Odds (OddsPapi).
+  Map<String, CatMarket> catalogue = {};
+  Map<String, String> teamNames = {}; // OddsPapi team id -> name
+  DateTime? teamsTime, oddsTime;
+  int? oddsUsed, oddsLimit;
+  String? oddsInfo;
+  Map<String, int> tournamentFix = {};
+  bool tournamentsTried = false;
+  bool oddsLoading = false;
+
+  /// What the app learned from finished matches (computed, not saved).
+  Learned learned = Learned();
 
   bool loading = false;
   String? error;
@@ -35,6 +61,7 @@ class AppState extends ChangeNotifier {
       if (await _file!.exists()) {
         importJson(await _file!.readAsString(), save: false);
       }
+      relearn();
     } catch (e) {
       error = 'Could not read saved data: $e';
     }
@@ -62,6 +89,14 @@ class AppState extends ChangeNotifier {
     'statsTime': statsTime,
     'news': news.map((n) => n.toJson()).toList(),
     'newsTime': newsTime?.toIso8601String(),
+    'cat': catalogue.map((k, v) => MapEntry(k, v.toJson())),
+    'teams': teamNames,
+    'teamsTime': teamsTime?.toIso8601String(),
+    'oddsTime': oddsTime?.toIso8601String(),
+    'oddsUsed': oddsUsed,
+    'oddsLimit': oddsLimit,
+    'tfix': tournamentFix,
+    'ttried': tournamentsTried,
   });
 
   /// Backup export without the keys.
@@ -69,19 +104,24 @@ class AppState extends ChangeNotifier {
     final j = jsonDecode(exportJson()) as Map<String, dynamic>;
     (j['settings'] as Map)
       ..remove('fk')
-      ..remove('dk');
-    j.remove('statsCache');
-    j.remove('news');
+      ..remove('dk')
+      ..remove('ok');
+    for (final k in ['statsCache', 'news', 'cat', 'teams']) {
+      j.remove(k);
+    }
     return jsonEncode(j);
   }
 
   void importJson(String text, {bool save = true}) {
     final j = jsonDecode(text) as Map<String, dynamic>;
     if (j['settings'] != null) {
-      final keepF = settings.footballKey, keepD = settings.deepseekKey;
+      final keepF = settings.footballKey,
+          keepD = settings.deepseekKey,
+          keepO = settings.oddsKey;
       settings = Settings.fromJson(j['settings']);
       if (settings.footballKey.isEmpty) settings.footballKey = keepF;
       if (settings.deepseekKey.isEmpty) settings.deepseekKey = keepD;
+      if (settings.oddsKey.isEmpty) settings.oddsKey = keepO;
     }
     for (final r in (j['records'] as List? ?? [])) {
       final m = MatchRecord.fromJson(r);
@@ -112,7 +152,27 @@ class AppState extends ChangeNotifier {
           ? null
           : DateTime.tryParse(j['newsTime']);
     }
-    if (save) changed();
+    DateTime? t(String k) => j[k] == null ? null : DateTime.tryParse(j[k]);
+    if (j['cat'] != null) {
+      catalogue = (j['cat'] as Map).map(
+        (k, v) => MapEntry(k as String, CatMarket.fromJson(v)),
+      );
+    }
+    if (j['teams'] != null) {
+      teamNames = Map<String, String>.from(j['teams']);
+      teamsTime = t('teamsTime');
+    }
+    if (j.containsKey('oddsTime')) {
+      oddsTime = t('oddsTime');
+      oddsUsed = j['oddsUsed'];
+      oddsLimit = j['oddsLimit'];
+      tournamentFix = Map<String, int>.from(j['tfix'] ?? {});
+      tournamentsTried = j['ttried'] ?? false;
+    }
+    if (save) {
+      relearn();
+      changed();
+    }
   }
 
   // ---------- Matches ----------
@@ -186,6 +246,10 @@ class AppState extends ChangeNotifier {
       lastRefresh = DateTime.now();
       status = '';
       _loadNewsIfOld();
+      relearn();
+      await refreshOdds();
+      await _closingOdds();
+      relearn();
     } on ApiError catch (e) {
       error = e.message;
     } catch (e) {
@@ -271,40 +335,408 @@ class AppState extends ChangeNotifier {
       leagueOfTeam(f.homeId, f.comp),
       leagueOfTeam(f.awayId, f.comp),
     );
-    final p = predict(f.home, f.away, e.lh, e.la);
-    final picks = appPicks(p, settings.lo, settings.hi);
-    if (old == null) {
-      records[f.id] = MatchRecord(
-        fx: f,
-        lh: e.lh,
-        la: e.la,
-        why: e.why,
-        app: picks.map((m) => Bet(m.id, m.label, m.p)).toList(),
-      );
+    final r =
+        old ?? MatchRecord(fx: f, lh: e.lh, la: e.la, why: e.why, app: []);
+    r.fx = f;
+    r.lhStats = e.lh;
+    r.laStats = e.la;
+    r.why = e.why;
+    records[f.id] = r;
+    _compute(r);
+  }
+
+  /// Bookmaker odds by bet id for a match.
+  Map<String, double> pricesOf(MatchRecord r) =>
+      r.quotes.map((k, v) => MapEntry(k, v.price));
+
+  Bet _bet(
+    MatchRecord r,
+    Market m,
+    Map<String, double> prices,
+    Map<String, double> fair,
+    Map<String, Market> stats,
+    Map<String, Market>? market,
+    Bet? keep,
+  ) => Bet(
+    m.id,
+    m.label,
+    m.p,
+    odds: prices[m.id],
+    estOdds: m.id.startsWith('GBH'),
+    statsP: stats[m.id]?.p,
+    marketP: fair[m.id] ?? market?[m.id]?.p,
+    openOdds: r.quotes[m.id]?.open,
+    myPct: keep?.myPct,
+    aiAgree: keep?.aiAgree,
+    myAgree: keep?.myAgree,
+  );
+
+  /// Mixes statistics and bookmaker odds, then chooses the app bets.
+  void _compute(MatchRecord r) {
+    if (r.fx.started) return;
+    final lhS = r.lhStats ?? r.lh, laS = r.laStats ?? r.la;
+    final prices = pricesOf(r);
+    final fair = fairChances(prices);
+    final fit = fitMarket(fair);
+    if (fit != null) {
+      r.lhMarket = fit.$1;
+      r.laMarket = fit.$2;
+    }
+    final w = learned.wMarket;
+    r.lh = r.lhMarket == null ? lhS : w * r.lhMarket! + (1 - w) * lhS;
+    r.la = r.laMarket == null ? laS : w * r.laMarket! + (1 - w) * laS;
+    final p = predictionFor(r);
+    final stats = predict(r.fx.home, r.fx.away, lhS, laS).byIdMap;
+    final market = r.lhMarket == null
+        ? null
+        : predict(r.fx.home, r.fx.away, r.lhMarket!, r.laMarket!).byIdMap;
+    final keep = {for (final b in r.app) b.marketId: b};
+    r.app = chooseAppBets(
+      p,
+      prices,
+      settings.lo,
+      settings.hi,
+    ).map((m) => _bet(r, m, prices, fair, stats, market, keep[m.id])).toList();
+    r.picks = r.picks.map((b) {
+      final m = p.byId(b.marketId);
+      return m == null ? b : _bet(r, m, prices, fair, stats, market, b);
+    }).toList();
+    final b = r.best;
+    if (b != null) {
+      b.odds = prices[b.marketId];
+      b.openOdds = r.quotes[b.marketId]?.open;
+      b.statsP = stats[b.marketId]?.p;
+      b.marketP = fair[b.marketId] ?? market?[b.marketId]?.p;
+    }
+  }
+
+  /// Your pick: add it, or take it away if it is already chosen.
+  void togglePick(MatchRecord r, Market m) {
+    if (r.fx.started) return;
+    final i = r.picks.indexWhere((b) => b.marketId == m.id);
+    if (i >= 0) {
+      r.picks.removeAt(i);
     } else {
-      old.fx = f;
-      old.lh = e.lh;
-      old.la = e.la;
-      old.why = e.why;
-      // Keep your scales and odds for app bets that stay the same.
-      final keep = {for (final b in old.app) b.marketId: b};
-      old.app = picks.map((m) {
-        final k = keep[m.id];
-        return Bet(
-          m.id,
-          m.label,
-          m.p,
-          odds: k?.odds,
-          myPct: k?.myPct,
-          aiAgree: k?.aiAgree,
-          myAgree: k?.myAgree,
+      final prices = pricesOf(r);
+      final fair = fairChances(prices);
+      final stats = predict(
+        r.fx.home,
+        r.fx.away,
+        r.lhStats ?? r.lh,
+        r.laStats ?? r.la,
+      ).byIdMap;
+      final market = r.lhMarket == null
+          ? null
+          : predict(r.fx.home, r.fx.away, r.lhMarket!, r.laMarket!).byIdMap;
+      r.picks.add(_bet(r, m, prices, fair, stats, market, null));
+    }
+    changed();
+  }
+
+  final Set<int> deciding = {};
+
+  /// Best decision: math first (app chance + your % + odds), then the AI
+  /// gives its opinion if there is a DeepSeek key.
+  Future<void> decide(MatchRecord r) async {
+    if (r.fx.started || deciding.contains(r.fx.id)) return;
+    final p = predictionFor(r);
+    final prices = pricesOf(r);
+    final d = bestDecision(
+      p,
+      r.app,
+      r.picks,
+      prices,
+      learned.wUser,
+      settings.lo,
+      settings.hi,
+    );
+    if (d == null) return;
+    final fair = fairChances(prices);
+    final stats = predict(
+      r.fx.home,
+      r.fx.away,
+      r.lhStats ?? r.lh,
+      r.laStats ?? r.la,
+    ).byIdMap;
+    final market = r.lhMarket == null
+        ? null
+        : predict(r.fx.home, r.fx.away, r.lhMarket!, r.laMarket!).byIdMap;
+    final keep = r.best?.marketId == d.market.id ? r.best : null;
+    r.best = _bet(r, d.market, prices, fair, stats, market, keep)
+      ..prob = d.chance;
+    r.bestWhy = d.why;
+    if (settings.deepseekKey.isEmpty) {
+      changed();
+      return;
+    }
+    deciding.add(r.fx.id);
+    changed();
+    try {
+      final items = await newsForMatch(r);
+      final txt = await DeepSeek(settings.deepseekKey).chat([
+        {'role': 'system', 'content': _context(r, items)},
+        {
+          'role': 'user',
+          'content':
+              'The math chose this best decision: "${r.best!.label}". ${d.why} '
+              'Give your opinion in 2 to 4 short sentences. Use what we learned from past matches. '
+              'If you think another bet from the list is clearly better, say which one and why. Do not add RATING lines.',
+        },
+      ]);
+      r.bestWhy = '${d.why}\n\nAI: ${txt.replaceAll(_ratingRe, '').trim()}';
+    } on ApiError catch (e) {
+      r.bestWhy = '${d.why}\n\n⚠ ${e.message}';
+    } catch (_) {}
+    deciding.remove(r.fx.id);
+    changed();
+  }
+
+  // ---------- Odds ----------
+
+  /// Loads bookmaker odds for today and tomorrow. Uses 1 request per
+  /// 5 leagues, so the free 250 requests last the month.
+  Future<void> refreshOdds({bool force = false}) async {
+    if (settings.oddsKey.isEmpty || oddsLoading) return;
+    final now = DateTime.now();
+    if (!force &&
+        oddsTime != null &&
+        now.difference(oddsTime!) < const Duration(hours: 8)) {
+      return;
+    }
+    final todo = records.values
+        .where(
+          (r) =>
+              !r.fx.started &&
+              r.fx.kickoff.difference(now.toUtc()) <
+                  const Duration(hours: 48) &&
+              (settings.leagues[r.fx.comp] ?? true),
+        )
+        .toList();
+    if (todo.isEmpty) return;
+    oddsLoading = true;
+    status = 'Loading odds…';
+    notifyListeners();
+    try {
+      final api = OddsPapi(settings.oddsKey);
+      final (used, limit) = await api.account();
+      oddsUsed = used;
+      oddsLimit = limit;
+      final comps = todo.map((r) => r.fx.comp).toSet().toList();
+      final tids = comps
+          .map((c) => tournamentFix[c] ?? oddsTournaments[c])
+          .whereType<int>()
+          .toList();
+      final need = (catalogue.isEmpty ? 1 : 0) + (tids.length / 5).ceil();
+      final left = limit - used;
+      if (left - need < (force ? 3 : 20)) {
+        oddsInfo =
+            'Only $left odds requests left this month. Odds update stops to save them. New requests come on the 1st of the month.';
+        return;
+      }
+      if (catalogue.isEmpty) {
+        catalogue = await api.catalogue();
+        oddsUsed = oddsUsed! + 1;
+      }
+      final fixtures = <OddsFixture>[];
+      for (int i = 0; i < tids.length; i += 5) {
+        fixtures.addAll(
+          await api.byTournaments(
+            tids.sublist(i, min(i + 5, tids.length)),
+            settings.bookmaker,
+          ),
         );
-      }).toList();
-      for (final b in [old.you, old.our]) {
-        final m = b == null ? null : p.byId(b.marketId);
-        if (m != null) b!.prob = m.p;
+        oddsUsed = oddsUsed! + 1;
+      }
+      final unknown = {
+        for (final f in fixtures) ...[f.p1, f.p2],
+      }.where((id) => !teamNames.containsKey(id));
+      if (unknown.isNotEmpty &&
+          (teamsTime == null ||
+              now.difference(teamsTime!) > const Duration(hours: 20))) {
+        final all = await api.participants();
+        oddsUsed = oddsUsed! + 1;
+        teamsTime = now;
+        for (final f in fixtures) {
+          for (final id in [f.p1, f.p2]) {
+            if (all[id] != null) teamNames[id] = all[id]!;
+          }
+        }
+      }
+      int found = 0;
+      final foundComps = <String>{};
+      for (final r in todo) {
+        final tid = tournamentFix[r.fx.comp] ?? oddsTournaments[r.fx.comp];
+        OddsFixture? best;
+        double bs = 0;
+        for (final f in fixtures) {
+          if (f.id == r.oddsFixtureId) {
+            best = f;
+            break;
+          }
+          if (tid != null && f.tournament != null && f.tournament != tid) {
+            continue;
+          }
+          if (f.start.difference(r.fx.kickoff).inMinutes.abs() > 180) continue;
+          final s1 = nameSim(r.fx.home, teamNames[f.p1] ?? '');
+          final s2 = nameSim(r.fx.away, teamNames[f.p2] ?? '');
+          if (s1 < 0.34 || s2 < 0.34) continue;
+          if (s1 + s2 > bs) {
+            bs = s1 + s2;
+            best = f;
+          }
+        }
+        if (best == null || best.odds.isEmpty) continue;
+        found++;
+        foundComps.add(r.fx.comp);
+        r.oddsFixtureId = best.id;
+        _applyOdds(r, best.odds);
+        _compute(r);
+      }
+      oddsTime = now;
+      oddsInfo = 'Odds found for $found of ${todo.length} matches.';
+      final missing = comps.where((c) => !foundComps.contains(c)).toList();
+      if (missing.isNotEmpty) {
+        oddsInfo =
+            '$oddsInfo No odds yet for: ${missing.map((c) => leagueCodes[c] ?? c).join(', ')}.';
+        if (!tournamentsTried && fixtures.isNotEmpty) {
+          await _fixTournaments(api, missing);
+        }
+      }
+    } on ApiError catch (e) {
+      oddsInfo = e.message;
+    } catch (e) {
+      oddsInfo = 'Odds problem: $e';
+    } finally {
+      oddsLoading = false;
+      status = '';
+      changed();
+    }
+  }
+
+  /// If a league id is wrong, look for the right one (once).
+  Future<void> _fixTournaments(OddsPapi api, List<String> comps) async {
+    tournamentsTried = true;
+    const country = {
+      'PL': 'england',
+      'PD': 'spain',
+      'SA': 'italy',
+      'BL1': 'germany',
+      'FL1': 'france',
+      'DED': 'netherlands',
+      'PPL': 'portugal',
+      'CL': '',
+    };
+    const names = {
+      'PL': ['Premier League'],
+      'PD': ['LaLiga', 'La Liga'],
+      'SA': ['Serie A'],
+      'BL1': ['Bundesliga'],
+      'FL1': ['Ligue 1'],
+      'DED': ['Eredivisie'],
+      'PPL': ['Primeira Liga', 'Liga Portugal'],
+      'CL': ['UEFA Champions League', 'Champions League'],
+    };
+    final all = await api.tournaments();
+    oddsUsed = (oddsUsed ?? 0) + 1;
+    for (final c in comps) {
+      for (final t in all) {
+        final n = '${t['tournamentName'] ?? t['name'] ?? ''}';
+        final cat =
+            '${t['categoryName'] ?? t['category'] ?? t['countryName'] ?? ''}'
+                .toLowerCase();
+        final id = t['tournamentId'] ?? t['id'];
+        if (id is! num) continue;
+        final same = names[c]!.any(
+          (x) => nameWords(x).join(' ') == nameWords(n).join(' '),
+        );
+        if (same && cat.contains(country[c]!)) {
+          if (id.toInt() != oddsTournaments[c]) {
+            tournamentFix[c] = id.toInt();
+            oddsTime = null; // try again at the next refresh
+          }
+          break;
+        }
       }
     }
+  }
+
+  void _applyOdds(MatchRecord r, Map<String, Map<String, double>> raw) {
+    final plus = mapOdds(raw, catalogue, hcSign: 1);
+    final minus = mapOdds(raw, catalogue, hcSign: -1);
+    final fp = fairChances(plus.prices);
+    final fit = fitMarket(fp);
+    r.hcSign = handicapSign(
+      fp,
+      fairChances(minus.prices),
+      fit?.$1 ?? r.lhStats ?? r.lh,
+      fit?.$2 ?? r.laStats ?? r.la,
+    );
+    final m = r.hcSign == 1 ? plus : minus;
+    final prices = {...m.prices, ...eachHalfOdds(m.goal1H, m.goal2H)};
+    final now = DateTime.now();
+    r.quotes.removeWhere((k, _) => !prices.containsKey(k));
+    prices.forEach((id, price) {
+      final q = r.quotes[id];
+      if (q == null) {
+        r.quotes[id] = Quote(price, price, now, now);
+      } else {
+        q.price = price;
+        q.at = now;
+      }
+    });
+  }
+
+  /// After the match: the last odds before kick-off (free requests).
+  Future<void> _closingOdds() async {
+    if (settings.oddsKey.isEmpty || catalogue.isEmpty) return;
+    final now = DateTime.now().toUtc();
+    final todo = records.values
+        .where(
+          (r) =>
+              r.fx.finished &&
+              !r.closeDone &&
+              r.oddsFixtureId != null &&
+              now.difference(r.fx.kickoff) > const Duration(hours: 4),
+        )
+        .take(6)
+        .toList();
+    final api = OddsPapi(settings.oddsKey);
+    for (final r in todo) {
+      try {
+        final h = await api.history(r.oddsFixtureId!, settings.bookmaker);
+        final close = <String, Map<String, double>>{};
+        final open = <String, Map<String, double>>{};
+        h.forEach((mid, outs) {
+          outs.forEach((oid, pts) {
+            final before = pts.where((x) => !x.$1.isAfter(r.fx.kickoff));
+            if (before.isNotEmpty) (close[mid] ??= {})[oid] = before.first.$2;
+            (open[mid] ??= {})[oid] = pts.last.$2;
+          });
+        });
+        final cm = mapOdds(close, catalogue, hcSign: r.hcSign);
+        final om = mapOdds(open, catalogue, hcSign: r.hcSign);
+        final cp = {...cm.prices, ...eachHalfOdds(cm.goal1H, cm.goal2H)};
+        final op = {...om.prices, ...eachHalfOdds(om.goal1H, om.goal2H)};
+        for (final b in r.allBets) {
+          b.closeOdds = cp[b.marketId];
+          final o = op[b.marketId];
+          if (o != null &&
+              (b.openOdds == null || !r.quotes.containsKey(b.marketId))) {
+            b.openOdds = o;
+          }
+        }
+        r.closeDone = true;
+      } on ApiError {
+        break;
+      } catch (_) {
+        r.closeDone = true;
+      }
+    }
+  }
+
+  /// Learns again from all finished matches.
+  void relearn() {
+    learned = learn(records.values);
   }
 
   Future<void> _updateResults(FootballApi api) async {
@@ -368,7 +800,7 @@ class AppState extends ChangeNotifier {
   /// Settings changed (odds range): new app bets for matches not started.
   void recomputeOpen() {
     for (final r in records.values) {
-      if (!r.fx.started) _upsert(r.fx);
+      if (!r.fx.started) _compute(r);
     }
     changed();
   }
@@ -398,20 +830,32 @@ class AppState extends ChangeNotifier {
   String _context(MatchRecord r, List<NewsItem> items) {
     final p = predictionFor(r);
     final k = r.fx.kickoff.toLocal();
+    final prices = pricesOf(r);
+    String odds(String id) {
+      final q = r.quotes[id];
+      if (q == null) return 'no bookmaker odds';
+      final est = id.startsWith('GBH') ? ' (estimated)' : '';
+      final mv = q.open == q.price
+          ? ''
+          : ', opened at ${q.open.toStringAsFixed(2)}';
+      return '${settings.bookmaker} odds ${q.price.toStringAsFixed(2)}$est$mv';
+    }
+
     String bet(String who, Bet b) {
       final parts = [
-        '$who: "${b.label}" (app chance ${pct(b.prob)}, fair odds ${(1 / b.prob).toStringAsFixed(2)}',
+        '$who: "${b.label}" (${who == 'Best decision' ? 'app + user chance' : 'app chance'} ${pct(b.prob)}, ${odds(b.marketId)}',
       ];
+      if (b.statsP != null) parts.add('statistics alone ${pct(b.statsP!)}');
+      if (b.marketP != null) parts.add('bookmaker alone ${pct(b.marketP!)}');
       if (b.myPct != null) parts.add('user gives it ${b.myPct}%');
-      if (b.odds != null) parts.add('bookmaker odds ${b.odds}');
       return '${parts.join(', ')})';
     }
 
     final bets = <String>[
       for (int i = 0; i < r.app.length; i++)
         bet(i == 0 ? 'App bet (safest)' : 'App bet (bigger odds)', r.app[i]),
-      if (r.you != null) bet('User bet', r.you!),
-      if (r.our != null) bet('Together bet', r.our!),
+      for (final b in r.picks) bet('User pick', b),
+      if (r.best != null) bet('Best decision', r.best!),
     ];
     return '''
 You help the user choose football bets. Write in simple English (B2 level), with short sentences and short paragraphs. No tables.
@@ -420,13 +864,19 @@ Rules:
 - If there is no news about a team, say "No news found" for that team.
 - Be honest. If a bet looks weak, say it clearly and say why.
 - The user's odds range is ${settings.lo.toStringAsFixed(2)} to ${settings.hi.toStringAsFixed(2)}.
+- The app chance mixes season statistics (Poisson model) with the bookmaker odds (margin removed). Value = chance × odds − 1; positive value is good.
+- Odds that dropped a lot before the match often mean that money came on that bet.
+
+What we learned from past matches:
+${memory()}
 
 Match: ${r.fx.home} vs ${r.fx.away} (${r.fx.compName}), ${ymd(k)} ${k.hour.toString().padLeft(2, '0')}:${k.minute.toString().padLeft(2, '0')}.
 Likely score: ${p.likelyH}-${p.likelyA}.
 Statistics:
 ${r.why.map((w) => '- $w').join('\n')}
+Expected goals: statistics ${(r.lhStats ?? r.lh).toStringAsFixed(2)}-${(r.laStats ?? r.la).toStringAsFixed(2)}${r.lhMarket == null ? '' : ', bookmaker ${r.lhMarket!.toStringAsFixed(2)}-${r.laMarket!.toStringAsFixed(2)}'}, used ${r.lh.toStringAsFixed(2)}-${r.la.toStringAsFixed(2)}.
 App chances for all bets:
-${p.markets.map((m) => '- ${m.label}: ${pct(m.p)} (fair odds ${m.fairOdds.toStringAsFixed(2)})').join('\n')}
+${p.markets.map((m) => '- ${m.label}: ${pct(m.p)}${prices[m.id] == null ? ' (fair odds ${m.fairOdds.toStringAsFixed(2)})' : ' (${odds(m.id)}, value ${signedPct(m.p * prices[m.id]! - 1)})'}').join('\n')}
 The bets for this match:
 ${bets.map((b) => '- $b').join('\n')}
 User's view: ${r.note.isEmpty ? '(not written)' : r.note}
@@ -517,7 +967,8 @@ The user's odds range is ${settings.lo.toStringAsFixed(2)} to ${settings.hi.toSt
 Remember: in a combo, the chances multiply. Warn about combos with more than 3 picks.
 Matches today and tomorrow:
 ${lines.isEmpty ? '(no matches loaded)' : lines}
-Results so far: ${historyLine()}''';
+What we learned from past matches:
+${memory()}''';
       final msgs = <Map<String, String>>[
         {'role': 'system', 'content': sys},
         ...general.reversed
@@ -587,14 +1038,14 @@ Results so far: ${historyLine()}''';
             String b(String who, Bet x) =>
                 '$who "${x.label}" (app ${pct(x.prob)}${x.myPct != null ? ', user ${x.myPct}%' : ''}): ${x.won == null ? 'unknown' : (x.won! ? 'WON' : 'LOST')}';
             return 'MATCH ${r.fx.id}: ${r.fx.home} ${r.fx.ftH}-${r.fx.ftA} ${r.fx.away} (half-time ${r.fx.htH ?? '?'}-${r.fx.htA ?? '?'}). '
-                '${[for (final a in r.app) b('App', a), if (r.you != null) b('User', r.you!), if (r.our != null) b('Together', r.our!)].join('; ')}. '
+                '${[for (final a in r.app) b('App', a), for (final y in r.picks) b('User', y), if (r.best != null) b('Best decision', r.best!)].join('; ')}. '
                 'Stats before the match: ${r.why.join(' ')} User view: ${r.note.isEmpty ? '-' : r.note}';
           })
           .join('\n');
       final txt = await DeepSeek(settings.deepseekKey).chat([
         {
           'role': 'system',
-          'content': 'You review football bets after the match with the user, to learn from mistakes. Simple English (B2), 1 to 3 short sentences per match. Say who was right (app, user, together) and give one useful lesson. Use only the facts given; do not invent injuries or events.',
+          'content': 'You review football bets after the match with the user, to learn from mistakes. Simple English (B2), 1 to 3 short sentences per match. Say who was right (app, user, best decision) and give one useful lesson. Use only the facts given; do not invent injuries or events.',
         },
         {
           'role': 'user',
@@ -616,7 +1067,34 @@ Results so far: ${historyLine()}''';
     changed();
   }
 
+  /// Safest bets for a combo: today and tomorrow, not started.
+  List<(MatchRecord, Market, double?)> comboCandidates() {
+    final out = <(MatchRecord, Market, double?)>[];
+    for (final r in [...matchesOn(0), ...matchesOn(1)]) {
+      if (r.fx.started) continue;
+      final prices = pricesOf(r);
+      final m = comboCandidate(predictionFor(r), prices);
+      if (m != null) out.add((r, m, prices[m.id]));
+    }
+    out.sort((a, b) => b.$2.p.compareTo(a.$2.p));
+    return out;
+  }
+
   // ---------- History ----------
+
+  /// What the app learned, for the AI.
+  String memory() {
+    final s = scores();
+    final lessons =
+        (records.values.where((r) => r.lesson != null).toList()
+              ..sort((a, b) => b.fx.kickoff.compareTo(a.fx.kickoff)))
+            .take(6)
+            .map((r) => '${r.fx.home} vs ${r.fx.away}: ${r.lesson}')
+            .toList();
+    return memoryText(learned, {
+      for (final e in s.entries) e.key: (e.value.won, e.value.n),
+    }, lessons);
+  }
 
   String historyLine() {
     final s = scores();
@@ -629,15 +1107,17 @@ Results so far: ${historyLine()}''';
     final out = {
       'App': Score(),
       'You': Score(),
-      'Together': Score(),
+      'Best': Score(),
       'Combos': Score(),
     };
     for (final r in records.values) {
       for (final b in r.app) {
         out['App']!.add(b.won, b.odds);
       }
-      if (r.you != null) out['You']!.add(r.you!.won, r.you!.odds);
-      if (r.our != null) out['Together']!.add(r.our!.won, r.our!.odds);
+      for (final b in r.picks) {
+        out['You']!.add(b.won, b.odds);
+      }
+      if (r.best != null) out['Best']!.add(r.best!.won, r.best!.odds);
     }
     for (final c in combos) {
       out['Combos']!.add(c.won, c.odds);
@@ -648,14 +1128,14 @@ Results so far: ${historyLine()}''';
   /// App vs you, per bet type, on settled bets.
   Map<String, List<Score>> byGroup() {
     final out = <String, List<Score>>{
-      for (final g in groups) g: [Score(), Score()],
+      for (final g in betGroups) g: [Score(), Score()],
     };
     for (final r in records.values) {
       for (final b in r.app) {
         out[groupOf(b.marketId)]![0].add(b.won, null);
       }
-      if (r.you != null) {
-        out[groupOf(r.you!.marketId)]![1].add(r.you!.won, null);
+      for (final b in r.picks) {
+        out[groupOf(b.marketId)]![1].add(b.won, null);
       }
     }
     out.removeWhere((k, v) => v[0].n == 0 && v[1].n == 0);

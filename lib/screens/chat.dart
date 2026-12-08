@@ -220,8 +220,8 @@ class _MatchChatState extends State<_MatchChat> {
     final bets = <(String, String, Bet)>[
       for (int i = 0; i < r.app.length; i++)
         ('app', i == 0 ? 'App: safest' : 'App: bigger odds', r.app[i]),
-      if (r.you != null) ('you', 'Your bet', r.you!),
-      if (r.our != null) ('our', 'Together', r.our!),
+      for (final b in r.picks) ('you', 'Your pick', b),
+      if (r.best != null) ('best', 'Best decision', r.best!),
     ];
     return Column(
       children: [

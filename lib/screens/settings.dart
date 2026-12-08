@@ -14,6 +14,8 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late final fk = TextEditingController(text: app.settings.footballKey);
   late final dk = TextEditingController(text: app.settings.deepseekKey);
+  late final ok = TextEditingController(text: app.settings.oddsKey);
+  late final bk = TextEditingController(text: app.settings.bookmaker);
   late final lo = TextEditingController(
     text: app.settings.lo.toStringAsFixed(2),
   );
@@ -24,7 +26,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    for (final c in [fk, dk, lo, hi]) {
+    for (final c in [fk, dk, ok, bk, lo, hi]) {
       c.dispose();
     }
     super.dispose();
@@ -36,6 +38,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _saveKeys() {
     app.settings.footballKey = fk.text.trim();
     app.settings.deepseekKey = dk.text.trim();
+    final newOdds = ok.text.trim() != app.settings.oddsKey;
+    app.settings.oddsKey = ok.text.trim();
+    final b = bk.text.trim().toLowerCase();
+    if (b.isNotEmpty && b != app.settings.bookmaker) {
+      app.settings.bookmaker = b;
+      for (final r in app.records.values) {
+        if (!r.fx.started) r.quotes.clear();
+      }
+      app.oddsTime = null;
+    }
+    if (newOdds) app.oddsTime = null;
     app.changed();
     FocusScope.of(context).unfocus();
     _msg('Keys saved on this phone.');
@@ -88,6 +101,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Widget _oddsBox(TextStyle hint) {
+    final s = app.settings;
+    final left = app.oddsLimit == null
+        ? null
+        : app.oddsLimit! - (app.oddsUsed ?? 0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Bookmaker odds',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          s.oddsKey.isEmpty
+              ? 'No odds key yet. Without it the app uses fair odds (≈), from its own numbers.'
+              : '${s.bookmaker} odds. ${left == null ? '' : '$left of ${app.oddsLimit} free requests left this month. '}'
+                    '${app.oddsTime == null ? 'Not loaded yet.' : 'Last update: ${app.oddsTime!.hour.toString().padLeft(2, '0')}:${app.oddsTime!.minute.toString().padLeft(2, '0')} on ${app.oddsTime!.day}/${app.oddsTime!.month}.'}',
+        ),
+        if (app.oddsInfo != null) Text(app.oddsInfo!, style: hint),
+        const SizedBox(height: 6),
+        Text(
+          'Odds update by themselves every 8 hours (about 2 requests each time). The free plan has 250 requests a month.',
+          style: hint,
+        ),
+        const SizedBox(height: 6),
+        OutlinedButton.icon(
+          onPressed: s.oddsKey.isEmpty || app.oddsLoading
+              ? null
+              : () => app.refreshOdds(force: true),
+          icon: app.oddsLoading
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.refresh),
+          label: const Text('Update odds now'),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final hint = TextStyle(fontSize: 13, color: Theme.of(context).hintColor);
@@ -122,6 +178,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
             autocorrect: false,
             decoration: const InputDecoration(labelText: 'DeepSeek API key'),
           ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: ok,
+            obscureText: !show,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'Odds key (oddspapi.io)',
+            ),
+          ),
+          TextButton(
+            onPressed: () => launchUrl(
+              Uri.parse('https://oddspapi.io'),
+              mode: LaunchMode.externalApplication,
+            ),
+            child: const Text('Get a free odds key'),
+          ),
+          TextField(
+            controller: bk,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'Bookmaker',
+              helperText: 'As the odds service writes it. Default: 1xbet',
+            ),
+          ),
           Row(
             children: [
               Checkbox(
@@ -138,6 +218,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Text(
             'Keys stay only on this phone. They are never in the backup.',
             style: hint,
+          ),
+          const SizedBox(height: 24),
+          ListenableBuilder(
+            listenable: app,
+            builder: (context, _) => _oddsBox(hint),
           ),
           const SizedBox(height: 24),
           const Text(
@@ -171,10 +256,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            'The app bets use only picks with fair odds in this range.',
-            style: hint,
-          ),
+          Text('My bets use only picks with odds in this range.', style: hint),
           const SizedBox(height: 24),
           const Text(
             'Leagues',
