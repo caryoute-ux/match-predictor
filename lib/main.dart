@@ -102,7 +102,10 @@ class HomeState extends State<Home> {
             icon: Icon(Icons.chat_bubble_outline),
             label: 'Chat',
           ),
-          NavigationDestination(icon: Icon(Icons.history), label: 'History'),
+          NavigationDestination(
+            icon: Icon(Icons.psychology_outlined),
+            label: 'Agent',
+          ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),
             label: 'Settings',

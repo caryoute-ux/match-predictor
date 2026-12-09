@@ -111,9 +111,9 @@ class _ChatScreenState extends State<ChatScreen> {
   );
 }
 
-class _Bubble extends StatelessWidget {
+class ChatBubble extends StatelessWidget {
   final ChatMsg m;
-  const _Bubble(this.m);
+  const ChatBubble(this.m, {super.key});
   @override
   Widget build(BuildContext context) {
     final me = m.role == 'user';
@@ -144,16 +144,21 @@ class _Bubble extends StatelessWidget {
   }
 }
 
-class _Input extends StatefulWidget {
+class ChatInput extends StatefulWidget {
   final bool busy;
   final String hint;
   final ValueChanged<String> onSend;
-  const _Input({required this.busy, required this.hint, required this.onSend});
+  const ChatInput({
+    super.key,
+    required this.busy,
+    required this.hint,
+    required this.onSend,
+  });
   @override
-  State<_Input> createState() => _InputState();
+  State<ChatInput> createState() => ChatInputState();
 }
 
-class _InputState extends State<_Input> {
+class ChatInputState extends State<ChatInput> {
   final c = TextEditingController();
   @override
   void dispose() {
@@ -295,7 +300,7 @@ class _MatchChatState extends State<_MatchChat> {
                   padding: EdgeInsets.all(8),
                   child: Text('AI is thinking…'),
                 ),
-              ...r.chat.reversed.map((m) => _Bubble(m)),
+              ...r.chat.reversed.map((m) => ChatBubble(m)),
               if (r.chat.isEmpty && !busy)
                 Padding(
                   padding: const EdgeInsets.all(16),
@@ -322,7 +327,7 @@ class _MatchChatState extends State<_MatchChat> {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: _Input(
+            child: ChatInput(
               busy: busy,
               hint: 'Your reasons or your news',
               onSend: (t) => app.sendChat(r, t),
@@ -350,7 +355,7 @@ class _GeneralChat extends StatelessWidget {
                   padding: EdgeInsets.all(8),
                   child: Text('AI is thinking…'),
                 ),
-              ...app.general.reversed.map((m) => _Bubble(m)),
+              ...app.general.reversed.map((m) => ChatBubble(m)),
               if (app.general.isEmpty)
                 const Padding(
                   padding: EdgeInsets.all(16),
@@ -365,7 +370,7 @@ class _GeneralChat extends StatelessWidget {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: _Input(
+            child: ChatInput(
               busy: app.generalThinking,
               hint: 'Ask the AI',
               onSend: app.sendGeneral,

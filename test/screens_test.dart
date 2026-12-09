@@ -109,7 +109,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsWidgets);
 
-    for (final label in ['Matches', 'Combo', 'Chat', 'History']) {
+    for (final label in ['Matches', 'Combo', 'Chat', 'Agent']) {
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationBar),
@@ -118,6 +118,13 @@ void main() {
       );
       await tester.pumpAndSettle();
     }
+
+    // The agent tab shows the history it reads.
+    expect(find.text('Study my history'), findsOneWidget);
+    final h = app.historyText();
+    expect(h, contains('Chelsea 2-1 Fulham'));
+    expect(h, contains('User "Both teams score: yes"'));
+    expect(h, contains('WON'));
 
     // Open a match and choose bets.
     await tester.tap(

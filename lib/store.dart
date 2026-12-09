@@ -43,6 +43,14 @@ class AppState extends ChangeNotifier {
   bool tournamentsTried = false;
   bool oddsLoading = false;
 
+  // The history agent.
+  String? agentReport;
+  DateTime? agentTime;
+  int agentSeen = 0; // finished matches with bets when the report was made
+  List<String> rules = []; // rules the agent found; given to every AI chat
+  final List<ChatMsg> agentChat = [];
+  bool agentBusy = false;
+
   /// What the app learned from finished matches (computed, not saved).
   Learned learned = Learned();
 
@@ -96,6 +104,11 @@ class AppState extends ChangeNotifier {
     'oddsUsed': oddsUsed,
     'oddsLimit': oddsLimit,
     'tfix': tournamentFix,
+    'agentReport': agentReport,
+    'agentTime': agentTime?.toIso8601String(),
+    'agentSeen': agentSeen,
+    'rules': rules,
+    'agentChat': agentChat.map((c) => c.toJson()).toList(),
     'ttried': tournamentsTried,
   });
 
@@ -168,6 +181,17 @@ class AppState extends ChangeNotifier {
       oddsLimit = j['oddsLimit'];
       tournamentFix = Map<String, int>.from(j['tfix'] ?? {});
       tournamentsTried = j['ttried'] ?? false;
+    }
+    if (j.containsKey('rules')) {
+      agentReport = j['agentReport'];
+      agentTime = t('agentTime');
+      agentSeen = j['agentSeen'] ?? 0;
+      rules = List<String>.from(j['rules'] ?? []);
+      agentChat
+        ..clear()
+        ..addAll(
+          (j['agentChat'] as List? ?? []).map((c) => ChatMsg.fromJson(c)),
+        );
     }
     if (save) {
       relearn();
@@ -1091,9 +1115,172 @@ ${memory()}''';
             .take(6)
             .map((r) => '${r.fx.home} vs ${r.fx.away}: ${r.lesson}')
             .toList();
-    return memoryText(learned, {
+    final text = memoryText(learned, {
       for (final e in s.entries) e.key: (e.value.won, e.value.n),
     }, lessons);
+    if (rules.isEmpty) return text;
+    return '$text\nRules from the history agent (follow them, and say when a bet breaks one):\n${rules.map((x) => '- $x').join('\n')}';
+  }
+
+  // ---------- History agent ----------
+
+  /// Finished matches where a bet was made, newest first.
+  List<MatchRecord> get settledMatches =>
+      records.values
+          .where((r) => r.fx.finished && r.allBets.any((b) => b.won != null))
+          .toList()
+        ..sort((a, b) => b.fx.kickoff.compareTo(a.fx.kickoff));
+
+  /// New finished matches since the agent's last report.
+  int get agentNew => max(0, settledMatches.length - agentSeen);
+
+  /// The whole history as text for the agent: one line per match.
+  String historyText({int maxMatches = 120}) {
+    String bet(String who, Bet b) {
+      final q = b.openOdds != null && b.odds != null && b.openOdds != b.odds
+          ? ', opened ${b.openOdds!.toStringAsFixed(2)}'
+          : '';
+      return '$who "${b.label}" chance ${pct(b.prob)}'
+          '${b.myPct != null ? ', user ${b.myPct}%' : ''}'
+          '${b.odds != null ? ', odds ${b.odds!.toStringAsFixed(2)}$q' : ''}'
+          ' = ${b.won! ? 'WON' : 'LOST'}';
+    }
+
+    final all = settledMatches;
+    final lines = all.take(maxMatches).map((r) {
+      final f = r.fx;
+      final bets = [
+        for (final b in r.app.where((b) => b.won != null)) bet('App', b),
+        for (final b in r.picks.where((b) => b.won != null)) bet('User', b),
+        if (r.best?.won != null) bet('Best decision', r.best!),
+      ];
+      return '${ymd(f.kickoff.toLocal())} ${f.comp}: ${f.home} ${f.ftH}-${f.ftA} ${f.away}'
+          ' (half-time ${f.htH ?? '?'}-${f.htA ?? '?'}; expected goals ${r.lh.toStringAsFixed(1)}-${r.la.toStringAsFixed(1)}). '
+          '${bets.join('; ')}.'
+          '${r.note.isEmpty ? '' : ' User view: ${r.note}.'}'
+          '${r.lesson == null ? '' : ' Lesson: ${r.lesson}'}';
+    });
+    final sc = scores();
+    final types = byGroup().entries
+        .map(
+          (e) =>
+              '${e.key}: app ${e.value[0].won}/${e.value[0].n}, user ${e.value[1].won}/${e.value[1].n}',
+        )
+        .join('; ');
+    final cs = combos
+        .where((c) => c.won != null)
+        .take(20)
+        .map(
+          (c) =>
+              '${c.legs.length} picks, chance ${pct(c.prob)}${c.odds == null ? '' : ', odds ${c.odds!.toStringAsFixed(2)}'} = ${c.won! ? 'WON' : 'LOST'}',
+        )
+        .join('; ');
+    return '''
+Totals and what the math learned:
+${memoryText(learned, {for (final e in sc.entries) e.key: (e.value.won, e.value.n)}, const [])}
+Units won or lost (1 unit per bet, bets with odds only): ${sc.entries.map((e) => '${e.key} ${e.value.units >= 0 ? '+' : ''}${e.value.units.toStringAsFixed(2)}').join(', ')}.
+By bet type (won/played): ${types.isEmpty ? 'no data' : types}.
+Combos: ${cs.isEmpty ? 'none finished' : cs}.
+Matches, newest first (${all.length} in total):
+${lines.join('\n')}''';
+  }
+
+  static const _agentSystem = '''
+You are the history agent of a football betting app. You read the user's full betting history and help the user and the app learn from it.
+Write in simple English (B2 level), short sentences, no tables.
+Use ONLY the history given. Never invent matches, results, news or numbers. Count carefully.
+Be honest: with fewer than 30 bets, say clearly that the sample is small and patterns may be luck.
+"App" = the app's own bets. "User" = the user's picks. "Best decision" = the mix of both.''';
+
+  static final _ruleRe = RegExp(r'^\s*RULE\s*\|\s*(.+)$', multiLine: true);
+
+  /// The agent studies the whole history: report + rules for the next bets.
+  Future<void> agentStudy() async {
+    if (agentBusy) return;
+    final n = settledMatches.length;
+    if (n == 0) return;
+    agentBusy = true;
+    changed();
+    try {
+      final txt = await DeepSeek(settings.deepseekKey).chat([
+        {'role': 'system', 'content': _agentSystem},
+        {
+          'role': 'user',
+          'content': '''
+Study this history and write a report with these 4 short parts:
+1. What works (bet types, odds, leagues or situations that win).
+2. What loses.
+3. Mistakes that repeat (for the app, and for the user).
+4. Who to trust more now: the app, the user, or the best decision.
+
+Then write 3 to 6 rules for the next bets. Each rule on its own line, exactly like this:
+RULE|<one short, clear rule that follows from the history>
+Only write a rule if the history supports it. If the history is too small, write fewer rules and make them careful.
+
+History:
+${historyText()}''',
+        },
+      ]);
+      rules = _ruleRe
+          .allMatches(txt)
+          .map((m) => m.group(1)!.trim())
+          .where((x) => x.isNotEmpty)
+          .take(6)
+          .toList();
+      agentReport = txt.replaceAll(_ruleRe, '').trim();
+      agentTime = DateTime.now();
+      agentSeen = n;
+    } on ApiError catch (e) {
+      agentChat.add(ChatMsg('ai', '⚠ ${e.message}', DateTime.now()));
+    } catch (e) {
+      agentChat.add(
+        ChatMsg('ai', '⚠ Something went wrong: $e', DateTime.now()),
+      );
+    }
+    agentBusy = false;
+    changed();
+  }
+
+  /// Ask the agent a question about the history.
+  Future<void> agentAsk(String text) async {
+    if (agentBusy || text.trim().isEmpty) return;
+    agentChat.add(ChatMsg('user', text.trim(), DateTime.now()));
+    agentBusy = true;
+    changed();
+    try {
+      final reply = await DeepSeek(settings.deepseekKey).chat([
+        {
+          'role': 'system',
+          'content':
+              '$_agentSystem\n${rules.isEmpty ? '' : 'Your current rules:\n${rules.map((x) => '- $x').join('\n')}\n'}History:\n${historyText()}',
+        },
+        ...agentChat.reversed
+            .take(12)
+            .toList()
+            .reversed
+            .where((c) => !c.text.startsWith('⚠'))
+            .map(
+              (c) => {
+                'role': c.role == 'user' ? 'user' : 'assistant',
+                'content': c.text,
+              },
+            ),
+      ]);
+      agentChat.add(ChatMsg('ai', reply, DateTime.now()));
+    } on ApiError catch (e) {
+      agentChat.add(ChatMsg('ai', '⚠ ${e.message}', DateTime.now()));
+    } catch (e) {
+      agentChat.add(
+        ChatMsg('ai', '⚠ Something went wrong: $e', DateTime.now()),
+      );
+    }
+    agentBusy = false;
+    changed();
+  }
+
+  void removeRule(String r) {
+    rules.remove(r);
+    changed();
   }
 
   String historyLine() {

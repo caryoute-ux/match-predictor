@@ -5,6 +5,7 @@ import '../model.dart';
 import '../models.dart';
 import '../store.dart';
 import '../widgets.dart';
+import 'chat.dart';
 
 class HistoryScreen extends StatelessWidget {
   const HistoryScreen({super.key});
@@ -33,10 +34,48 @@ class HistoryScreen extends StatelessWidget {
             .length;
         final total = s['App']!.n + s['You']!.n;
         return Scaffold(
-          appBar: AppBar(title: const Text('History')),
+          appBar: AppBar(title: const Text('Agent')),
+          bottomNavigationBar: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                12,
+                6,
+                12,
+                6 + MediaQuery.of(context).viewInsets.bottom,
+              ),
+              child: ChatInput(
+                busy: app.agentBusy,
+                hint: 'Ask the agent about your history…',
+                onSend: app.agentAsk,
+              ),
+            ),
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
             children: [
+              Text(
+                'The agent reads all your finished bets and results. It finds what works, what loses, and writes rules for the next bets.',
+                style: TextStyle(color: Theme.of(context).hintColor),
+              ),
+              const SizedBox(height: 10),
+              _agentCard(context, done.length),
+              if (app.agentChat.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                for (final m
+                    in app.agentChat.reversed.take(8).toList().reversed)
+                  ChatBubble(m),
+              ],
+              if (app.agentBusy)
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text('The agent is reading your history…'),
+                ),
+              const SizedBox(height: 18),
+              const Text(
+                'The history the agent reads',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
               Text(
                 'The day after, the app checks every bet. 1 unit = your normal stake.',
                 style: TextStyle(color: Theme.of(context).hintColor),
@@ -129,6 +168,114 @@ class HistoryScreen extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+
+  Widget _agentCard(BuildContext context, int n) {
+    final hint = TextStyle(fontSize: 13, color: Theme.of(context).hintColor);
+    final noKey = app.settings.deepseekKey.isEmpty;
+    final t = app.agentTime;
+    return Card(
+      color: ourPurple.withValues(alpha: 0.08),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Agent report',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            if (app.agentReport == null)
+              Text(
+                n == 0
+                    ? 'No finished bets yet. The agent can start after your first results.'
+                    : 'The agent has not studied your history yet. $n finished matches are ready.',
+              )
+            else ...[
+              Text(
+                'Made on ${fmtDate(t!.toUtc())} from ${app.agentSeen} matches.${app.agentNew > 0 ? ' ${app.agentNew} new since then.' : ''}',
+                style: hint,
+              ),
+              const SizedBox(height: 6),
+              SelectableText(
+                app.agentReport!,
+                style: const TextStyle(height: 1.4),
+              ),
+            ],
+            if (app.rules.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Rules for the next bets',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              Text(
+                'The AI gets these rules in every match chat and best decision. Tap × to remove a rule you do not agree with.',
+                style: hint,
+              ),
+              for (final r in app.rules)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 12, right: 6),
+                      child: Icon(Icons.rule, size: 18, color: ourPurple),
+                    ),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(r),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Remove rule',
+                      onPressed: () => app.removeRule(r),
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ),
+            ],
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: ourPurple),
+              onPressed: n == 0 || noKey || app.agentBusy
+                  ? null
+                  : app.agentStudy,
+              icon: app.agentBusy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.psychology_outlined),
+              label: Text(
+                app.agentReport == null ? 'Study my history' : 'Study again',
+              ),
+            ),
+            if (noKey)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Add your DeepSeek key in Settings first.',
+                  style: hint,
+                ),
+              ),
+            if (n > 0 && n < 30)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Only $n matches: patterns can still be luck. The agent gets better with 30 or more.',
+                  style: hint,
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
