@@ -422,7 +422,8 @@ class Settings {
   );
 }
 
-/// The 8 leagues in the free football-data.org plan.
+/// The 8 leagues in the free football-data.org plan, then the Europa League
+/// and the Conference League (from ESPN, also free).
 const leagueCodes = {
   'PL': 'Premier League',
   'PD': 'LaLiga',
@@ -430,6 +431,8 @@ const leagueCodes = {
   'BL1': 'Bundesliga',
   'FL1': 'Ligue 1',
   'CL': 'Champions League',
+  'EL': 'Europa League',
+  'ECL': 'Conference League',
   'DED': 'Eredivisie',
   'PPL': 'Primeira Liga',
 };
@@ -442,6 +445,8 @@ const oddsTournaments = {
   'BL1': 35,
   'FL1': 34,
   'CL': 7,
+  'EL': 679,
+  'ECL': 17015,
   'DED': 37,
   'PPL': 238,
 };

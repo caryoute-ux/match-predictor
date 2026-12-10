@@ -95,6 +95,11 @@ class _LabScreenState extends State<LabScreen> {
                 'Favourites at odds 1.40 or less in old seasons. How often they won, by situation:',
               ),
               ..._situations(old),
+              Heading('European cups'),
+              const Hint(
+                'How Europa League and Conference League games ended, from 2023 to today. These old games have no odds, so they are not in the odds graph.',
+              ),
+              ..._cups(),
               Heading('The laws we use'),
               for (final (t, d) in const [
                 ('Chance from odds', 'chance = 1 ÷ odds. Odds 1.60 → 62.5%.'),
@@ -542,6 +547,51 @@ class _LabScreenState extends State<LabScreen> {
           'Risk management: even at odds 1.10, a favourite can lose when it has no reason to fight or a big game soon. The lab warns you when one of the three players bets on such a game.',
         ),
       ),
+    ];
+  }
+
+  List<Widget> _cups() {
+    final st = app.cupStudy();
+    if (st.values.every((x) => x.n == 0)) {
+      return const [Hint('No cup games yet.')];
+    }
+    return [
+      for (final e in st.entries)
+        if (e.value.n > 0)
+          InfoBox(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${leagueCodes[e.key]} · ${e.value.n} games',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 6),
+                for (final (l, v) in [
+                  ('Home win', e.value.share(e.value.home)),
+                  ('Draw', e.value.share(e.value.draw)),
+                  ('Away win', e.value.share(e.value.away)),
+                  ('Both teams score', e.value.share(e.value.btts)),
+                  ('Over 1.5 goals', e.value.share(e.value.o15)),
+                  ('Over 2.5 goals', e.value.share(e.value.o25)),
+                  ('Goal in each half', e.value.eachHalfShare),
+                  ('Goals in the first half', e.value.firstHalfShare),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(l)),
+                        Text(
+                          pct(v),
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
     ];
   }
 }

@@ -42,6 +42,7 @@ Keys stay only on your phone.
 - `lib/store.dart`: app state, saving, results, AI prompts, history
 - `lib/screens/`: Matches (calendar), team page, Bets (Utayac / You / Combo), Agent, Utayac chat, Odds Lab, Settings
 - `lib/insight.dart`: team details, table, what is at stake, danger, old seasons study (football-data.co.uk), combo math
+- `lib/cups.dart`: Europa League and Conference League from ESPN's free scoreboard (no key); old seasons in `assets/cups.json`
 - `test/markets_test.dart`: tests for the chances and the bet checks
 
 The signing key `android/app/release.jks` is in the repository on purpose, so every build can install over the previous one without losing data. It only protects updates of this personal app.

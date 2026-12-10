@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart' show ChangeNotifier;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
+import 'cups.dart';
 import 'insight.dart';
 import 'markets.dart';
 import 'model.dart';
@@ -35,6 +37,12 @@ class AppState extends ChangeNotifier {
   Map<String, List<List<int>>> statsCache =
       {}; // comp -> [homeId, awayId, ftH, ftA, kickoffMs, htH, htA]
   Map<int, String> clubs = {}; // team id -> name
+
+  // Europa League and Conference League (ESPN, free).
+  CupArchive? cupArchive; // old seasons, shipped with the app
+  Map<int, CupGame> cupLive = {}; // this season, loaded day by day
+  List<CupGame>? _cupAll;
+  final Map<int, int?> _domestic = {}; // cup team -> football-data team
 
   // Old seasons (football-data.co.uk), studied on the phone.
   OldStudy? oldBase; // finished seasons, loaded once
@@ -81,6 +89,7 @@ class AppState extends ChangeNotifier {
       if (await _file!.exists()) {
         importJson(await _file!.readAsString(), save: false);
       }
+      await loadCupArchive();
       relearn();
     } catch (e) {
       error = 'Could not read saved data: $e';
@@ -126,6 +135,7 @@ class AppState extends ChangeNotifier {
     'clubs': clubs.map((k, v) => MapEntry('$k', v)),
     'oldBase': oldBase?.toJson(),
     'oldNow': oldNow?.toJson(),
+    'cupLive': cupLive.values.map((g) => g.toJson()).toList(),
   });
 
   /// Backup export without the keys.
@@ -216,6 +226,13 @@ class AppState extends ChangeNotifier {
     }
     if (j['oldBase'] != null) oldBase = OldStudy.fromJson(j['oldBase']);
     if (j['oldNow'] != null) oldNow = OldStudy.fromJson(j['oldNow']);
+    if (j['cupLive'] != null) {
+      cupLive = {
+        for (final x in j['cupLive'] as List)
+          (x as List)[0] as int: CupGame.fromJson(x),
+      };
+      _cupChanged();
+    }
     if (save) {
       relearn();
       changed();
@@ -226,6 +243,12 @@ class AppState extends ChangeNotifier {
 
   List<String> get comps =>
       settings.leagues.entries.where((e) => e.value).map((e) => e.key).toList();
+
+  /// The chosen competitions that football-data.org gives for free.
+  List<String> get fdComps => comps.where((c) => !isCup(c)).toList();
+
+  /// The chosen Europa / Conference League.
+  List<String> get cupComps => comps.where(isCup).toList();
 
   List<MatchRecord> matchesOn(int dayOffset) {
     final now = DateTime.now();
@@ -272,17 +295,24 @@ class AppState extends ChangeNotifier {
       final now = DateTime.now();
       final today = DateTime(now.year, now.month, now.day);
       // The calendar: 7 days back and 7 days ahead.
+      final fd = fdComps;
       final fixtures = [
-        ...await api.matches(
-          today.subtract(const Duration(days: 7)),
-          today.subtract(const Duration(days: 1)),
-          comps,
-        ),
-        ...await api.matches(today, today.add(const Duration(days: 7)), comps),
+        if (fd.isNotEmpty) ...[
+          ...await api.matches(
+            today.subtract(const Duration(days: 7)),
+            today.subtract(const Duration(days: 1)),
+            fd,
+          ),
+          ...await api.matches(today, today.add(const Duration(days: 7)), fd),
+        ],
       ];
 
+      // Europa League and Conference League (free, from ESPN).
+      fixtures.addAll(await _loadCups(today));
+
       // Results of past matches that are still open.
-      await _updateResults(api);
+      if (fd.isNotEmpty) await _updateResults(api);
+      await _updateCupResults();
 
       // Season statistics, one request per league, kept for 12 hours.
       final need = <String>{
@@ -290,7 +320,11 @@ class AppState extends ChangeNotifier {
             .where((f) => f.kickoff.difference(now.toUtc()).inDays < 3)
             .map((f) => f.comp),
       };
-      if (need.contains('CL')) need.addAll(comps.where((c) => c != 'CL'));
+      if (need.any((c) => c == 'CL' || isCup(c))) {
+        need.addAll(fd.where((c) => c != 'CL'));
+      }
+      need.removeWhere(isCup);
+      if (fd.isEmpty) need.clear();
       for (final c in need) {
         await _loadLeague(api, c);
       }
@@ -401,11 +435,13 @@ class AppState extends ChangeNotifier {
       old.fx = f..status = f.status;
       return;
     }
-    final e = expectedGoals(
-      f,
-      leagueOfTeam(f.homeId, f.comp),
-      leagueOfTeam(f.awayId, f.comp),
-    );
+    final e = isCup(f.comp)
+        ? _cupExpected(f)
+        : expectedGoals(
+            f,
+            leagueOfTeam(f.homeId, f.comp),
+            leagueOfTeam(f.awayId, f.comp),
+          );
     final r =
         old ?? MatchRecord(fx: f, lh: e.lh, la: e.la, why: e.why, app: []);
     r.fx = f;
@@ -696,6 +732,8 @@ class AppState extends ChangeNotifier {
       'DED': 'netherlands',
       'PPL': 'portugal',
       'CL': '',
+      'EL': '',
+      'ECL': '',
     };
     const names = {
       'PL': ['Premier League'],
@@ -706,6 +744,12 @@ class AppState extends ChangeNotifier {
       'DED': ['Eredivisie'],
       'PPL': ['Primeira Liga', 'Liga Portugal'],
       'CL': ['UEFA Champions League', 'Champions League'],
+      'EL': ['UEFA Europa League', 'Europa League'],
+      'ECL': [
+        'UEFA Conference League',
+        'UEFA Europa Conference League',
+        'Conference League',
+      ],
     };
     final all = await api.tournaments();
     oddsUsed = (oddsUsed ?? 0) + 1;
@@ -815,6 +859,7 @@ class AppState extends ChangeNotifier {
     final open = records.values
         .where(
           (r) =>
+              !isCup(r.fx.comp) &&
               !r.fx.finished &&
               now.difference(r.fx.kickoff) >
                   const Duration(hours: 2, minutes: 15),
@@ -834,7 +879,7 @@ class AppState extends ChangeNotifier {
     final res = await api.matches(
       DateTime(from.year, from.month, from.day),
       to,
-      comps,
+      fdComps,
     );
     for (final f in res) {
       final r = records[f.id];
@@ -1053,7 +1098,8 @@ The number is how much you agree with that bet now.''';
                 'Utayac bets: ${r.app.map((b) => '${b.label} ${pct(b.prob)}${b.odds == null ? '' : ' @${b.odds!.toStringAsFixed(2)}'}').join(', ')}. '
                 '${r.picks.isEmpty ? '' : 'User picks: ${r.picks.map((b) => b.label).join(', ')}. '}'
                 '${r.best == null ? '' : 'Agent bet: ${r.best!.label}. '}'
-                'Danger ${d.label}: ${d.text}${r.note.isEmpty ? '' : ' Notes: ${r.note}'}';
+                'Danger ${d.label}: ${d.text}${r.note.isEmpty ? '' : ' Notes: ${r.note}'}'
+                '${isCup(r.fx.comp) ? ' ${cupLines(r).replaceAll('\n', ' ')}' : ''}';
           })
           .join('\n');
       final heads = news
@@ -1394,6 +1440,276 @@ ${historyText()}''',
         .join(', ');
   }
 
+  // ---------- Europa League and Conference League ----------
+
+  /// Reads the old cup seasons shipped with the app (once).
+  Future<void> loadCupArchive() async {
+    if (cupArchive != null) return;
+    try {
+      cupArchive = CupArchive.parse(
+        await rootBundle.loadString('assets/cups.json'),
+      );
+      for (final e in cupArchive!.teams.entries) {
+        clubs.putIfAbsent(e.key, () => e.value);
+      }
+      _cupChanged();
+    } catch (_) {}
+  }
+
+  void _cupChanged() {
+    _cupAll = null;
+    _leagues.remove('EUR');
+    _domestic.clear();
+    _details.clear();
+  }
+
+  /// Every cup match we know: old seasons plus this season.
+  List<CupGame> get cupGames {
+    if (_cupAll != null) return _cupAll!;
+    final m = <int, CupGame>{
+      for (final g in cupArchive?.games ?? const <CupGame>[]) g.id: g,
+      ...cupLive,
+    };
+    return _cupAll = m.values.toList()
+      ..sort((a, b) => a.kickoff.compareTo(b.kickoff));
+  }
+
+  /// Loads 7 days back and 7 days ahead of the chosen cups. Cups play on
+  /// Tuesday, Wednesday and Thursday, so only those days are asked.
+  Future<List<Fixture>> _loadCups(DateTime today) async {
+    final out = <Fixture>[];
+    if (cupComps.isEmpty) return out;
+    status = 'Loading Europa / Conference League…';
+    notifyListeners();
+    for (final c in cupComps) {
+      for (int d = -7; d <= 7; d++) {
+        final day = today.add(Duration(days: d));
+        if (day.weekday < DateTime.tuesday || day.weekday > DateTime.thursday) {
+          continue;
+        }
+        final r = await loadCupDay(c, day, leagueCodes[c] ?? c);
+        if (r == null) continue;
+        _addCupDay(r);
+        out.addAll(r.fixtures);
+      }
+    }
+    return out;
+  }
+
+  void _addCupDay(CupDay r) {
+    for (final g in r.games) {
+      cupLive[g.id] = g;
+    }
+    clubs.addAll(r.teams);
+    _cupChanged();
+  }
+
+  /// Cup matches older than the calendar that still wait for a result.
+  Future<void> _updateCupResults() async {
+    final now = DateTime.now().toUtc();
+    final open = records.values
+        .where(
+          (r) =>
+              isCup(r.fx.comp) &&
+              !r.fx.finished &&
+              r.fx.status != 'VOID' &&
+              now.difference(r.fx.kickoff) >
+                  const Duration(hours: 2, minutes: 15),
+        )
+        .toList();
+    final days = <String, (String, DateTime)>{};
+    for (final r in open) {
+      final k = r.fx.kickoff;
+      days['${r.fx.comp}${k.year}-${k.month}-${k.day}'] = (
+        r.fx.comp,
+        DateTime(k.year, k.month, k.day),
+      );
+    }
+    for (final (c, day) in days.values) {
+      final res = await loadCupDay(c, day, leagueCodes[c] ?? c);
+      if (res == null) continue;
+      _addCupDay(res);
+      for (final f in res.fixtures) {
+        final r = records[f.id];
+        if (r == null) continue;
+        r.fx.status = f.status;
+        r.fx.ftH = f.ftH;
+        r.fx.ftA = f.ftA;
+        r.fx.htH = f.htH;
+        r.fx.htA = f.htA;
+        if (r.fx.finished) _settle(r);
+      }
+    }
+    for (final r in open) {
+      if (!r.fx.finished && now.difference(r.fx.kickoff).inDays >= 4) {
+        r.fx.status = 'VOID';
+      }
+    }
+  }
+
+  /// Finished cup games of the last two seasons, both cups together.
+  List<Played> cupPlayed() {
+    final from = DateTime.now().toUtc().subtract(const Duration(days: 540));
+    return [
+      for (final g in cupGames)
+        if (g.finished && g.kickoff.isAfter(from)) g.played,
+    ];
+  }
+
+  /// Cup numbers of all teams (last two seasons) for expected goals.
+  LeagueStats cupPool() {
+    final l = _leagues['EUR'];
+    if (l != null) return l;
+    final fx = [
+      for (final p in cupPlayed())
+        Fixture(
+          id: 0,
+          comp: 'EUR',
+          compName: '',
+          kickoff: p.kickoff,
+          home: '',
+          away: '',
+          homeId: p.homeId,
+          awayId: p.awayId,
+          status: 'FINISHED',
+          ftH: p.ftH,
+          ftA: p.ftA,
+        ),
+    ];
+    return _leagues['EUR'] = LeagueStats.fromMatches(fx);
+  }
+
+  /// The same club in one of our 7 leagues, found by name.
+  int? domesticId(int cupTeam) {
+    if (_domestic.containsKey(cupTeam)) return _domestic[cupTeam];
+    final name = clubs[cupTeam];
+    int? best;
+    if (name != null) {
+      // A club plays only one European cup a season: not a Champions League team.
+      final inCl = <int>{
+        for (final e in statsCache['CL'] ?? const <List<int>>[]) ...[
+          e[0],
+          e[1],
+        ],
+      };
+      double bs = 0.8;
+      for (final c in leagueCodes.keys) {
+        if (c == 'CL' || isCup(c)) continue;
+        final ids = <int>{
+          for (final e in statsCache[c] ?? const <List<int>>[]) ...[e[0], e[1]],
+        };
+        for (final id in ids) {
+          if (inCl.contains(id)) continue;
+          final s = nameSim(name, clubs[id] ?? '');
+          if (s > bs) {
+            bs = s;
+            best = id;
+          }
+        }
+      }
+    }
+    return _domestic[cupTeam] = best;
+  }
+
+  /// Expected goals for a cup match: the team's own league numbers when we
+  /// have them, else its cup numbers from the last two seasons.
+  Expected _cupExpected(Fixture f) {
+    (int, LeagueStats) side(int id) {
+      final d = domesticId(id);
+      if (d != null) {
+        for (final c in leagueCodes.keys) {
+          if (c == 'CL' || isCup(c)) continue;
+          final l = league(c);
+          final t = l?.teams[d];
+          if (t != null && t.homeN + t.awayN >= 4) return (d, l!);
+        }
+      }
+      return (id, cupPool());
+    }
+
+    final (h, lh) = side(f.homeId);
+    final (a, la) = side(f.awayId);
+    final proxy = Fixture(
+      id: f.id,
+      comp: f.comp,
+      compName: f.compName,
+      kickoff: f.kickoff,
+      home: f.home,
+      away: f.away,
+      homeId: h,
+      awayId: a,
+    );
+    final e = expectedGoals(proxy, lh, la);
+    final why = [
+      if (lh.teams.containsKey(h) && h == f.homeId)
+        '${f.home}: numbers from European cup games (last 2 seasons).',
+      if (la.teams.containsKey(a) && a == f.awayId)
+        '${f.away}: numbers from European cup games (last 2 seasons).',
+      if (h != f.homeId) '${f.home}: numbers from its own league.',
+      if (a != f.awayId) '${f.away}: numbers from its own league.',
+      ...e.why,
+    ];
+    return Expected(e.lh, e.la, why);
+  }
+
+  /// League-phase table of this season for one cup.
+  List<Standing> cupTable(String comp) {
+    final season = cupSeason(DateTime.now());
+    return tableOf([
+      for (final g in cupGames)
+        if (g.comp == comp &&
+            g.finished &&
+            g.leaguePhase &&
+            cupSeason(g.kickoff) == season)
+          g.played,
+    ]);
+  }
+
+  CupGame? cupGameOf(MatchRecord r) => cupLive[r.fx.id];
+
+  /// A team's European record (last 2 seasons), for the agent and Utayac.
+  String cupRecord(int team, String name) {
+    final t = TeamDetail.of(team, cupPlayed(), true);
+    if (t.n == 0) return '$name: no European cup games in the last 2 seasons.';
+    final w = t.games.where((g) => g.gf > g.ga).length;
+    final dr = t.games.where((g) => g.gf == g.ga).length;
+    return '$name in Europe (last 2 seasons): ${t.n} games, $w W $dr D ${t.n - w - dr} L, '
+        'goals ${t.gfPer.toStringAsFixed(1)} for and ${t.gaPer.toStringAsFixed(1)} against per game, '
+        'both scored ${pct(t.btts)}, over 2.5 ${pct(t.over25)}, last games ${t.form}.';
+  }
+
+  /// Extra lines for a cup match: European record and own league.
+  String cupLines(MatchRecord r) {
+    if (!isCup(r.fx.comp)) return '';
+    final b = StringBuffer();
+    for (final (id, name) in [
+      (r.fx.homeId, r.fx.home),
+      (r.fx.awayId, r.fx.away),
+    ]) {
+      b.writeln(cupRecord(id, name));
+      final d = domesticId(id);
+      if (d != null) {
+        final c = leagueFor(d, 'CL');
+        final t = TeamDetail.of(d, played(c), true);
+        if (t.n > 0) {
+          b.writeln(
+            '$name in ${leagueCodes[c] ?? c}: position ${t.position ?? '?'} of ${t.teams ?? '?'}, last games ${t.form}.',
+          );
+        }
+      }
+    }
+    return b.toString().trim();
+  }
+
+  /// Odds Lab: how cup games ended, per cup, in old seasons and this one.
+  Map<String, CupStudy> cupStudy() {
+    final out = {'EL': CupStudy(), 'ECL': CupStudy()};
+    for (final g in cupGames) {
+      out[g.comp]?.add(g);
+    }
+    return out;
+  }
+
   // ---------- Team details ----------
 
   /// League results for a competition.
@@ -1405,7 +1721,7 @@ ${historyText()}''',
   String leagueFor(int teamId, String comp) {
     if (comp != 'CL') return comp;
     for (final c in leagueCodes.keys) {
-      if (c == 'CL') continue;
+      if (c == 'CL' || isCup(c)) continue;
       if ((statsCache[c] ?? []).any((e) => e[0] == teamId || e[1] == teamId)) {
         return c;
       }
@@ -1417,6 +1733,22 @@ ${historyText()}''',
 
   TeamDetail teamDetail(MatchRecord r, bool home) {
     final id = home ? r.fx.homeId : r.fx.awayId;
+    if (isCup(r.fx.comp)) {
+      // Form from European games; position from this season's league phase.
+      final key = 'cup/$id/${r.fx.comp}/${cupGames.length}/$home';
+      return _details[key] ??= () {
+        final t = cupTable(r.fx.comp);
+        final i = t.indexWhere((x) => x.team == id);
+        return TeamDetail(
+          id,
+          gamesOf(id, cupPlayed()),
+          home,
+          i < 0 ? null : i + 1,
+          t.length,
+          i < 0 ? null : t[i],
+        );
+      }();
+    }
     final comp = leagueFor(id, r.fx.comp);
     final key = '$id/$comp/${statsTime[comp]}/${statsCache[comp]?.length}';
     return _details[key] ??= TeamDetail.of(id, played(comp), home);
@@ -1440,6 +1772,23 @@ ${historyText()}''',
   Stake stake(MatchRecord r, bool home) {
     final id = home ? r.fx.homeId : r.fx.awayId;
     final n = nextGame(r, id);
+    if (isCup(r.fx.comp)) {
+      final t = teamDetail(r, home);
+      final notes = [
+        if (t.winStreak >= 3) '${t.winStreak} wins in a row',
+        if (t.winless >= 4) 'no win in ${t.winless} games',
+      ];
+      final g = cupGameOf(r);
+      return cupStakeOf(
+        id,
+        cupTable(r.fx.comp),
+        leaguePhase: g == null || g.leaguePhase,
+        stage: g?.stage ?? '',
+        nextGameDays: n?.$1,
+        nextGameName: n?.$2,
+        form: notes.isEmpty ? '' : ' Form: ${notes.join(', ')}.',
+      );
+    }
     return stakeOf(
       teamDetail(r, home),
       nextGameDays: n?.$1,
@@ -1754,6 +2103,7 @@ Chances: home ${pct(p.home)}, draw ${pct(p.draw)}, away ${pct(p.away)}. Expected
 ${r.fx.home}: ${sh.label}. ${sh.why} Last games: ${th.form}.
 ${r.fx.away}: ${sa.label}. ${sa.why} Last games: ${ta.form}.
 Danger ${d.label}: ${d.text}
+${cupLines(r)}
 Utayac bets: ${r.app.map((x) => '${x.marketId} (${x.label})').join(', ')}
 User bets: ${r.picks.isEmpty ? 'none' : r.picks.map((x) => '${x.marketId} (${x.label})').join(', ')}
 Injury news: ${inj.isEmpty ? 'none found' : inj.take(3).map((n) => n.title).join(' / ')}
