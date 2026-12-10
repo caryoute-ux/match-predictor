@@ -13,6 +13,9 @@ class OddsPapi {
   static const base = 'https://api.oddspapi.io/v4';
   static DateTime _last = DateTime(2000);
 
+  /// What the last odds request answered, for the odds check (no key inside).
+  static String lastShape = '';
+
   Future<dynamic> _get(
     String path,
     Map<String, String> q, {
@@ -99,6 +102,7 @@ class OddsPapi {
       'tournamentIds': ids.join(','),
       'bookmaker': bookmaker,
     });
+    lastShape = describeShape(j, bookmaker);
     return _list(j)
         .map((f) => OddsFixture.fromApi(f, bookmaker))
         .whereType<OddsFixture>()
@@ -524,4 +528,26 @@ double nameSim(String a, String b) {
       ? 0.0
       : inter / (ta.length < tb.length ? ta.length : tb.length);
   return words > letters ? words : letters;
+}
+
+/// A short description of an odds answer: its shape and the bookmakers in it.
+String describeShape(dynamic j, String slug) {
+  final l = _list(j);
+  final top = j is Map
+      ? 'an object with keys ${j.keys.take(6).join(', ')}'
+      : (j is List ? 'a list of ${j.length}' : j.runtimeType.toString());
+  if (l.isEmpty) return 'Answer: $top. No matches inside.';
+  final f = l.first;
+  final books = <String>{};
+  int withSlug = 0;
+  for (final x in l) {
+    final b = x['bookmakerOdds'] ?? x['bookmakers'];
+    if (b is Map) {
+      books.addAll(b.keys.map((k) => '$k'));
+      if (b[slug] is Map) withSlug++;
+    }
+  }
+  return 'Answer: $top, ${l.length} matches. First match keys: ${f.keys.take(8).join(', ')}. '
+      'Bookmakers seen: ${books.isEmpty ? 'none' : books.take(6).join(', ')}. '
+      'Matches with "$slug": $withSlug.';
 }

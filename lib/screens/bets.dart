@@ -232,6 +232,16 @@ class _BetsScreenState extends State<BetsScreen> {
         padding: const EdgeInsets.only(top: 10, right: 8),
         child: Hint('Team 1 = ${r.fx.home} · Team 2 = ${r.fx.away}'),
       ),
+      if (r.quotes.isEmpty)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: InfoBox(
+            color: Colors.red,
+            child: Text(
+              'No bookmaker odds for this match yet. Prices with ≈ are the app\'s own estimate, not 1xBet. Settings → Bookmaker odds → Update odds now shows why.',
+            ),
+          ),
+        ),
       for (final s in p.sections) ...[
         const Divider(height: 1, thickness: 5),
         InkWell(

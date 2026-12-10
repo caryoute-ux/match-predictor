@@ -61,6 +61,8 @@ class AppState extends ChangeNotifier {
   String? oddsInfo;
   Map<String, int> tournamentFix = {};
   bool tournamentsTried = false;
+  Set<String> triedComps = {}; // leagues whose odds id was looked for
+  List<String> oddsLog = []; // the last odds check, step by step
   bool oddsLoading = false;
 
   // The history agent.
@@ -132,6 +134,7 @@ class AppState extends ChangeNotifier {
     'rules': rules,
     'agentChat': agentChat.map((c) => c.toJson()).toList(),
     'ttried': tournamentsTried,
+    'ttried2': triedComps.toList(),
     'clubs': clubs.map((k, v) => MapEntry('$k', v)),
     'oldBase': oldBase?.toJson(),
     'oldNow': oldNow?.toJson(),
@@ -207,6 +210,7 @@ class AppState extends ChangeNotifier {
       oddsLimit = j['oddsLimit'];
       tournamentFix = Map<String, int>.from(j['tfix'] ?? {});
       tournamentsTried = j['ttried'] ?? false;
+      triedComps = Set<String>.from(j['ttried2'] ?? []);
     }
     if (j.containsKey('rules')) {
       agentReport = j['agentReport'];
@@ -623,11 +627,16 @@ class AppState extends ChangeNotifier {
     oddsLoading = true;
     status = 'Loading odds…';
     notifyListeners();
+    final log = <String>[
+      'Odds check ${DateTime.now().toString().substring(0, 16)} · bookmaker "${settings.bookmaker}"',
+    ];
+    oddsLog = log;
     try {
       final api = OddsPapi(settings.oddsKey);
       final (used, limit) = await api.account();
       oddsUsed = used;
       oddsLimit = limit;
+      log.add('1. Key works. Requests used: $used of $limit.');
       final comps = todo.map((r) => r.fx.comp).toSet().toList();
       final tids = comps
           .map((c) => tournamentFix[c] ?? oddsTournaments[c])
@@ -638,21 +647,35 @@ class AppState extends ChangeNotifier {
       if (left - need < (force ? 3 : 20)) {
         oddsInfo =
             'Only $left odds requests left this month. Odds update stops to save them. New requests come on the 1st of the month.';
+        log.add('✗ Stopped: only $left requests left.');
         return;
       }
       if (catalogue.isEmpty) {
         catalogue = await api.catalogue();
         oddsUsed = oddsUsed! + 1;
       }
+      final types = <String, int>{};
+      for (final c in catalogue.values) {
+        types[c.type] = (types[c.type] ?? 0) + 1;
+      }
+      log.add(
+        '2. Market list: ${catalogue.length} useful markets (${types.entries.map((e) => '${e.key} ${e.value}').join(', ')}).',
+      );
+      log.add(
+        '3. Leagues asked: ${comps.map((c) => '${leagueCodes[c] ?? c} = ${tournamentFix[c] ?? oddsTournaments[c]}').join(', ')}.',
+      );
       final fixtures = <OddsFixture>[];
       for (int i = 0; i < tids.length; i += 5) {
-        fixtures.addAll(
-          await api.byTournaments(
-            tids.sublist(i, min(i + 5, tids.length)),
-            settings.bookmaker,
-          ),
+        final got = await api.byTournaments(
+          tids.sublist(i, min(i + 5, tids.length)),
+          settings.bookmaker,
         );
+        fixtures.addAll(got);
         oddsUsed = oddsUsed! + 1;
+        log.add(
+          '4. Request for ids ${tids.sublist(i, min(i + 5, tids.length)).join(', ')}: ${OddsPapi.lastShape} '
+          'League ids in the answer: ${got.map((f) => f.tournament).toSet().join(', ')}.',
+        );
       }
       final unknown = {
         for (final f in fixtures) ...[f.p1, f.p2],
@@ -692,27 +715,65 @@ class AppState extends ChangeNotifier {
             best = f;
           }
         }
-        if (best == null || best.odds.isEmpty) continue;
+        if (best == null || best.odds.isEmpty) {
+          // For the check: the closest match, even below the limits.
+          OddsFixture? near;
+          double ns = -1;
+          for (final f in fixtures) {
+            final s =
+                nameSim(r.fx.home, teamNames[f.p1] ?? '') +
+                nameSim(r.fx.away, teamNames[f.p2] ?? '');
+            if (s > ns) {
+              ns = s;
+              near = f;
+            }
+          }
+          if (log.length < 40) {
+            log.add(
+              best != null
+                  ? '✗ ${r.fx.home} – ${r.fx.away}: found, but no ${settings.bookmaker} odds in it.'
+                  : near == null
+                  ? '✗ ${r.fx.home} – ${r.fx.away}: no match in the answer.'
+                  : '✗ ${r.fx.home} – ${r.fx.away}: not found. Closest: ${teamNames[near.p1] ?? near.p1} – ${teamNames[near.p2] ?? near.p2}, '
+                        'names ${(ns / 2 * 100).round()}% alike, ${near.start.difference(r.fx.kickoff).inMinutes} min apart, league id ${near.tournament}.',
+            );
+          }
+          continue;
+        }
         found++;
         foundComps.add(r.fx.comp);
         r.oddsFixtureId = best.id;
         _applyOdds(r, best.odds);
         _compute(r);
+        if (r.quotes.isEmpty && log.length < 40) {
+          log.add(
+            '✗ ${r.fx.home} – ${r.fx.away}: found with odds, but no market is known. Market ids: ${best.odds.keys.take(8).join(', ')}.',
+          );
+        }
       }
+      log.add(
+        '5. Team names known: ${teamNames.length}. Matched with odds: $found of ${todo.length}.',
+      );
       oddsTime = now;
       oddsInfo = 'Odds found for $found of ${todo.length} matches.';
       final missing = comps.where((c) => !foundComps.contains(c)).toList();
       if (missing.isNotEmpty) {
         oddsInfo =
             '$oddsInfo No odds yet for: ${missing.map((c) => leagueCodes[c] ?? c).join(', ')}.';
-        if (!tournamentsTried && fixtures.isNotEmpty) {
-          await _fixTournaments(api, missing);
+        final fresh = missing.where((c) => !triedComps.contains(c)).toList();
+        if (fresh.isNotEmpty) {
+          await _fixTournaments(api, fresh);
+          log.add(
+            '6. Looked for the right league ids of ${fresh.map((c) => leagueCodes[c] ?? c).join(', ')}: ${fresh.map((c) => '${leagueCodes[c] ?? c} = ${tournamentFix[c] ?? 'not found'}').join(', ')}. The next update uses them.',
+          );
         }
       }
     } on ApiError catch (e) {
       oddsInfo = e.message;
+      log.add('✗ Stopped: ${e.message}');
     } catch (e) {
       oddsInfo = 'Odds problem: $e';
+      log.add('✗ Stopped: $e');
     } finally {
       oddsLoading = false;
       status = '';
@@ -723,6 +784,7 @@ class AppState extends ChangeNotifier {
   /// If a league id is wrong, look for the right one (once).
   Future<void> _fixTournaments(OddsPapi api, List<String> comps) async {
     tournamentsTried = true;
+    triedComps.addAll(comps);
     const country = {
       'PL': 'england',
       'PD': 'spain',

@@ -123,6 +123,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     '${app.oddsTime == null ? 'Not loaded yet.' : 'Last update: ${app.oddsTime!.hour.toString().padLeft(2, '0')}:${app.oddsTime!.minute.toString().padLeft(2, '0')} on ${app.oddsTime!.day}/${app.oddsTime!.month}.'}',
         ),
         if (app.oddsInfo != null) Text(app.oddsInfo!, style: hint),
+        if (app.oddsLog.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            key: const Key('odds:log'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.05),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: SelectableText(
+              app.oddsLog.join('\n'),
+              style: const TextStyle(fontSize: 12.5, height: 1.35),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: app.oddsLog.join('\n')));
+              _msg('Odds check copied. It has no key inside.');
+            },
+            icon: const Icon(Icons.copy, size: 18),
+            label: const Text('Copy odds check'),
+          ),
+        ],
         const SizedBox(height: 6),
         Text(
           'Odds update by themselves every 8 hours (about 2 requests each time). The free plan has 250 requests a month.',
