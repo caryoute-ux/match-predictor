@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:match_predictor/insight.dart';
+import 'package:match_predictor/odds.dart';
 
 void main() {
   test('favourite factors: streak, rest, drift and the other team', () {
@@ -58,5 +59,12 @@ void main() {
     final o = OldStudy()..addCsv(rows.toString());
     expect(o.fx['all']!.n, greaterThan(0));
     expect(o.fx['early']!.n, greaterThan(0));
+  });
+
+  test('team names from different sources match', () {
+    expect(nameSim('HSV', 'Hamburger SV'), greaterThanOrEqualTo(0.5));
+    expect(nameSim('1. FC Köln', '1. FC Cologne'), greaterThanOrEqualTo(0.8));
+    expect(nameSim('FC Schalke 04', 'Schalke 04'), greaterThanOrEqualTo(0.8));
+    expect(nameSim('Manchester United', 'Manchester City'), lessThan(0.8));
   });
 }

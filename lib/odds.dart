@@ -508,6 +508,22 @@ const _noise = {
   '1913',
 };
 
+// Same club, different names in different data sources.
+const _aliases = {
+  'hsv': 'hamburger',
+  'koln': 'cologne',
+  'koeln': 'cologne',
+  'munchen': 'munich',
+  'muenchen': 'munich',
+  'nurnberg': 'nuremberg',
+  'gladbach': 'monchengladbach',
+  'psg': 'paris',
+  'inter': 'internazionale',
+  'milano': 'milan',
+  'roma': 'rome',
+  'napoli': 'naples',
+};
+
 List<String> nameWords(String s) {
   var t = s.toLowerCase();
   _accents.forEach((k, v) => t = t.replaceAll(k, v));
@@ -515,6 +531,7 @@ List<String> nameWords(String s) {
   return t
       .split(' ')
       .where((w) => w.isNotEmpty && !_noise.contains(w))
+      .map((w) => _aliases[w] ?? w)
       .toList();
 }
 

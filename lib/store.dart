@@ -764,10 +764,13 @@ class AppState extends ChangeNotifier {
           if (gap > 180) continue;
           final s1 = nameSim(r.fx.home, teamNames[f.p1] ?? '');
           final s2 = nameSim(r.fx.away, teamNames[f.p2] ?? '');
-          // Same kick-off and one team clearly the same: enough
+          // Same league, same kick-off and one team clearly the same:
+          // enough, because a team plays only one game at a time
           // ("HSV" = "Hamburger SV" when "Schalke" = "Schalke 04").
           final sameTime =
-              gap <= 20 && max(s1, s2) >= 0.6 && min(s1, s2) >= 0.15;
+              gap <= 20 &&
+              (max(s1, s2) >= 0.8 ||
+                  (max(s1, s2) >= 0.6 && min(s1, s2) >= 0.15));
           if (!sameTime && (s1 < 0.34 || s2 < 0.34)) continue;
           if (s1 + s2 > bs) {
             bs = s1 + s2;
