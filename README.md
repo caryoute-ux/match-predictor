@@ -40,7 +40,8 @@ Keys stay only on your phone.
 - `lib/model.dart`: odds fit, bet choice, best decision, learning
 - `lib/api.dart`: football data, news feeds, DeepSeek, expected goals
 - `lib/store.dart`: app state, saving, results, AI prompts, history
-- `lib/screens/`: Matches, match page, Combo, Chat, Agent (history), Settings
+- `lib/screens/`: Matches (calendar), team page, Bets (Utayac / You / Combo), Agent, Utayac chat, Odds Lab, Settings
+- `lib/insight.dart`: team details, table, what is at stake, danger, old seasons study (football-data.co.uk), combo math
 - `test/markets_test.dart`: tests for the chances and the bet checks
 
 The signing key `android/app/release.jks` is in the repository on purpose, so every build can install over the previous one without losing data. It only protects updates of this personal app.

@@ -12,8 +12,10 @@ import 'models.dart';
 /// fair chances, with the same Poisson + Dixon-Coles model. Returns null if
 /// there are not enough odds.
 (double, double, double)? fitMarket(Map<String, double> fair) {
+  const core = {'1', 'X', '2', '1X', 'X2', '12', 'BTTS_Y', 'BTTS_N'};
+  final half = RegExp(r'^[HA]?[OU]\d+\.5$');
   final ids = fair.keys
-      .where((k) => !k.startsWith('E:') && !k.startsWith('GBH'))
+      .where((k) => core.contains(k) || half.hasMatch(k))
       .toList();
   if (ids.length < 3) return null;
   double weight(String id) => ['1', 'X', '2'].contains(id)
@@ -165,6 +167,7 @@ List<Market> chooseAppBets(
   double oddsOf(Market m) => prices[m.id] ?? m.fairOdds;
   final hasOdds = prices.length >= 3;
   final inRange = p.markets.where((m) {
+    if (!m.auto) return false;
     if (hasOdds && prices[m.id] == null) return false;
     final o = oddsOf(m);
     return o >= lo - 0.001 && o <= hi + 0.001;
@@ -209,6 +212,36 @@ List<Market> chooseAppBets(
           .toList()
         ..sort((a, b) => v(b).compareTo(v(a)));
   if (big.isNotEmpty) out.add(big.first);
+  return out;
+}
+
+/// Utayac's bets: all the bets it thinks can happen. Up to [max], one per
+/// bet type, chance 55% or more, odds in the range, best chance first.
+List<Market> utayacBets(
+  Prediction p,
+  Map<String, double> prices,
+  double lo,
+  double hi, {
+  int max = 4,
+}) {
+  final hasOdds = prices.length >= 3;
+  final c = p.markets.where((m) {
+    if (!m.auto || m.p < 0.55) return false;
+    final o = prices[m.id] ?? m.fairOdds;
+    if (o < lo - 0.001 || o > hi + 0.001) return false;
+    // With real odds, skip bets that are clearly a bad price.
+    if (hasOdds && prices[m.id] != null && m.p * prices[m.id]! - 1 < -0.06) {
+      return false;
+    }
+    return true;
+  }).toList()..sort((a, b) => b.p.compareTo(a.p));
+  final out = <Market>[];
+  final seen = <String>{};
+  for (final m in c) {
+    if (!seen.add(groupOf(m.id))) continue;
+    out.add(m);
+    if (out.length == max) break;
+  }
   return out;
 }
 
@@ -288,7 +321,7 @@ String signedPct(double v) => _signed(v);
 Market? comboCandidate(Prediction p, Map<String, double> prices) {
   final c = p.markets.where((m) {
     final o = prices[m.id] ?? m.fairOdds;
-    return m.p >= 0.70 && o >= 1.15 && o <= 1.6;
+    return m.auto && m.p >= 0.70 && o >= 1.15 && o <= 1.6;
   }).toList()..sort((a, b) => b.p.compareTo(a.p));
   return c.firstOrNull;
 }

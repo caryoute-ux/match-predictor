@@ -2,8 +2,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../main.dart';
 import '../models.dart';
 import '../store.dart';
+import '../widgets.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -152,6 +154,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
         children: [
+          Row(
+            children: [
+              const AppLogo(size: 40),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Match Predictor · version $appVersion',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
           const Text(
             'Keys',
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),

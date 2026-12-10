@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'main.dart';
 import 'markets.dart';
 import 'models.dart';
+import 'screens/settings.dart';
 
 class Tag extends StatelessWidget {
   final String text;
@@ -161,8 +162,9 @@ class SliderScale extends StatelessWidget {
   );
 }
 
-Color roleColor(String role) =>
-    role == 'you' ? youBlue : (role == 'best' ? ourPurple : hot);
+Color roleColor(String role) => role == 'you'
+    ? youBlue
+    : (role == 'best' || role == 'agent' ? ourPurple : hot);
 
 String fmtTime(DateTime utc) {
   final k = utc.toLocal();
@@ -197,3 +199,175 @@ Widget wonIcon(bool? w) => w == null
       );
 
 String betLine(Bet b) => b.label;
+
+// ---------- Shared pieces of the new design ----------
+
+void openSettings(BuildContext context) =>
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+
+/// The simple settings button for app bars.
+Widget settingsButton(BuildContext context) => IconButton(
+  onPressed: () => openSettings(context),
+  icon: const Icon(Icons.settings_outlined),
+  tooltip: 'Settings',
+);
+
+/// The app logo: a ball on green with an orange rising line.
+class AppLogo extends StatelessWidget {
+  final double size;
+  const AppLogo({super.key, this.size = 34});
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _LogoPainter());
+}
+
+class _LogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas c, Size s) {
+    final u = s.width / 64;
+    final bg = RRect.fromRectAndRadius(
+      Offset.zero & s,
+      Radius.circular(15 * u),
+    );
+    c.drawRRect(bg, Paint()..color = Colors.white);
+    final ring = Paint()
+      ..color = pitch
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4.5 * u;
+    c.drawCircle(Offset(30 * u, 32 * u), 18 * u, ring);
+    final pent = Path()
+      ..moveTo(30 * u, 22.5 * u)
+      ..lineTo(38.5 * u, 28.7 * u)
+      ..lineTo(35.3 * u, 38.7 * u)
+      ..lineTo(24.7 * u, 38.7 * u)
+      ..lineTo(21.5 * u, 28.7 * u)
+      ..close();
+    c.drawPath(pent, Paint()..color = pitch);
+    final line = Path()
+      ..moveTo(12 * u, 50 * u)
+      ..lineTo(26 * u, 38 * u)
+      ..lineTo(34 * u, 43 * u)
+      ..lineTo(51 * u, 22 * u);
+    c.drawPath(
+      line,
+      Paint()
+        ..color = hot
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5 * u
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+    c.drawCircle(Offset(52 * u, 21 * u), 4.5 * u, Paint()..color = hot);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter old) => false;
+}
+
+/// Utayac's face.
+class UtayacAvatar extends StatelessWidget {
+  final double size;
+  const UtayacAvatar({super.key, this.size = 40});
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      border: Border.all(color: Colors.white, width: size > 30 ? 2 : 0),
+    ),
+    child: ClipOval(child: Image.asset('assets/utayac.png', fit: BoxFit.cover)),
+  );
+}
+
+/// A big section title, like "This season".
+class Heading extends StatelessWidget {
+  final String text;
+  final Widget? trailing;
+  const Heading(this.text, {super.key, this.trailing});
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(0, 20, 0, 8),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+          ),
+        ),
+        ?trailing,
+      ],
+    ),
+  );
+}
+
+/// Small grey text.
+class Hint extends StatelessWidget {
+  final String text;
+  const Hint(this.text, {super.key});
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Text(
+      text,
+      style: TextStyle(fontSize: 13.5, color: Theme.of(context).hintColor),
+    ),
+  );
+}
+
+/// A coloured box for warnings and tips.
+class InfoBox extends StatelessWidget {
+  final Widget child;
+  final Color color;
+  const InfoBox({super.key, required this.child, this.color = hot});
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    margin: const EdgeInsets.only(top: 6),
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.10),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: child,
+  );
+}
+
+/// A thin progress bar for percentages.
+class PctBar extends StatelessWidget {
+  final double value; // 0..1
+  final Color color;
+  final double height;
+  const PctBar(this.value, {super.key, this.color = pitch, this.height = 8});
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(height / 2),
+    child: LinearProgressIndicator(
+      value: value.clamp(0, 1),
+      minHeight: height,
+      color: color,
+      backgroundColor: Theme.of(context).dividerColor.withValues(alpha: 0.35),
+    ),
+  );
+}
+
+/// Odds text: "1.45", or "≈1.45" when the app estimated it.
+String oddsText(double? odds, double p) =>
+    odds == null ? '≈${(1 / p).toStringAsFixed(2)}' : odds.toStringAsFixed(2);
+
+/// The three players.
+const players = {'utayac': 'Utayac', 'you': 'You', 'agent': 'Agent'};
+Color playerColor(String who) =>
+    who == 'you' ? youBlue : (who == 'agent' ? ourPurple : hot);
+
+/// "Today", "Tomorrow", "Yesterday" or "Mon 7".
+String dayName(int offset) {
+  if (offset == 0) return 'Today';
+  if (offset == 1) return 'Tomorrow';
+  if (offset == -1) return 'Yesterday';
+  final d = DateTime.now().add(Duration(days: offset));
+  const w = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  return '${w[d.weekday - 1]} ${d.day}';
+}

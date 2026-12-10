@@ -39,7 +39,8 @@ jobs:
         run: |
           flutter build apk --release \
             --build-number=${{ github.run_number }} \
-            --build-name=1.0.${{ github.run_number }}
+            --build-name=1.0.${{ github.run_number }} \
+            --dart-define=APP_VERSION=1.0.${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk match-predictor.apk
 
       - name: Publish release with download link

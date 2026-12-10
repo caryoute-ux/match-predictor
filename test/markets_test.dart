@@ -47,8 +47,45 @@ void main() {
 
     test('handicap labels show both sides', () {
       final q = predict('Weak', 'Strong', 0.8, 2.0);
-      expect(q.byId('E:1:2')!.short, 'Strong (−1)');
-      expect(q.byId('E:1:1')!.short, 'Weak (+1)');
+      expect(q.byId('E:1:2')!.short, 'W2 (−1)');
+      expect(q.byId('E:1:1')!.short, 'W1 (+1)');
+      expect(q.byId('E:1:2')!.label, 'Handicap: Strong (−1)');
+    });
+  });
+
+  group('new markets', () {
+    test('whole lines give the stake back', () {
+      expect(outcome('O2', 1, 1, 0, 0), Outcome.back);
+      expect(outcome('O2', 2, 1, 0, 0), Outcome.won);
+      expect(outcome('HU1', 1, 3, 0, 0), Outcome.back);
+      expect(settle('O2', 1, 1, 0, 0), isNull);
+    });
+    test('each team 2 or more, win a half, next goal', () {
+      expect(settle('B2_Y', 2, 2, null, null), true);
+      expect(settle('B2_Y', 2, 1, null, null), false);
+      // 1-0 at half-time, 1-2 at the end: home won the 1st half, away the 2nd.
+      expect(settle('W1H_Y', 1, 2, 1, 0), true);
+      expect(settle('W2H_Y', 1, 2, 1, 0), true);
+      expect(settle('W1H_Y', 0, 0, 0, 0), false);
+      expect(settle('W1H_Y', 1, 0, null, null), isNull);
+      expect(settle('NG:3:0', 1, 1, 0, 0), true);
+      expect(settle('NG:2:1', 3, 0, 1, 0), true);
+      expect(settle('NG:2:2', 3, 0, 1, 0), false);
+      expect(settle('NG:1:1', 1, 1, 0, 0), isNull);
+    });
+    test('chances add up', () {
+      final p = predict('H', 'A', 1.6, 1.1);
+      for (final s in p.sections) {
+        for (final r in s.rows) {
+          if (s.title == 'Next goal') {
+            expect(r.fold(0.0, (t, m) => t + m.p), closeTo(1, 0.001));
+          } else if (r.length == 2) {
+            expect(r[0].p + r[1].p, closeTo(1, 0.001), reason: r[0].id);
+          }
+        }
+      }
+      expect(p.byId('O2')!.auto, isFalse);
+      expect(p.byId('O2.5')!.auto, isTrue);
     });
   });
 
@@ -101,7 +138,15 @@ void main() {
     test('every market can be settled', () {
       final p = predict('H', 'A', 1.5, 1.2);
       for (final m in p.markets) {
-        expect(settle(m.id, 2, 1, 1, 0), isNotNull, reason: m.id);
+        final o = outcome(m.id, 2, 1, 1, 0);
+        // Only the scorer markets need data the free plan does not have.
+        if (o == Outcome.unknown) {
+          expect(
+            m.id.startsWith('SUB') || m.id.startsWith('NG:'),
+            isTrue,
+            reason: m.id,
+          );
+        }
         expect(betGroups, contains(groupOf(m.id)), reason: m.id);
       }
     });

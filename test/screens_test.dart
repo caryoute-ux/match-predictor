@@ -3,7 +3,6 @@ import 'package:match_predictor/main.dart';
 import 'package:match_predictor/markets.dart';
 import 'package:match_predictor/model.dart';
 import 'package:match_predictor/models.dart';
-import 'package:match_predictor/screens/match_page.dart';
 import 'package:match_predictor/store.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -41,7 +40,7 @@ MatchRecord sample(
       ? {for (final m in p.markets) m.id: 1 / (m.p * 1.05)}
       : <String, double>{};
   final now = DateTime.now();
-  final picks = chooseAppBets(p, prices, 1.2, 2.2);
+  final picks = utayacBets(p, prices, 1.2, 2.2);
   final r = MatchRecord(
     fx: fx,
     lh: lh,
@@ -80,24 +79,45 @@ void main() {
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
 
+    // A small league table with half-time scores.
+    final t0 = DateTime.now().toUtc().subtract(const Duration(days: 60));
+    final rows = <List<int>>[];
+    final teams = [10, 11, 20, 21, 30, 31, 40, 41];
+    var k = 0;
+    for (final h in teams) {
+      for (final a in teams) {
+        if (h == a) continue;
+        k++;
+        final gh = (h + a + k) % 4, ga = (h * a + k) % 3;
+        rows.add([
+          h,
+          a,
+          gh,
+          ga,
+          t0.add(Duration(days: k % 50)).millisecondsSinceEpoch,
+          gh ~/ 2,
+          ga ~/ 2,
+        ]);
+      }
+    }
+    app.statsCache['PL'] = rows;
+    app.statsTime['PL'] = DateTime.now().millisecondsSinceEpoch;
+    for (final id in teams) {
+      app.clubs[id] = 'Club $id';
+    }
+
     final now = DateTime.now();
     final hoursToEvening = 21 - now.hour;
+    final h = hoursToEvening > 1 ? hoursToEvening : 1;
     for (final r in [
-      sample(
-        1,
-        'Arsenal',
-        'Everton',
-        2.1,
-        0.8,
-        hoursToEvening > 1 ? hoursToEvening : 1,
-      ),
+      sample(1, 'Arsenal', 'Everton', 2.1, 0.8, h),
       sample(
         2,
         'Wolverhampton Wanderers',
         'Brighton & Hove Albion',
         1.3,
         1.4,
-        hoursToEvening > 1 ? hoursToEvening : 1,
+        h,
       ),
       sample(3, 'Chelsea', 'Fulham', 1.7, 1.0, -30, finished: true),
     ]) {
@@ -107,9 +127,12 @@ void main() {
 
     await tester.pumpWidget(const PredictorApp());
     await tester.pumpAndSettle();
-    expect(find.text('Settings'), findsWidgets);
+    // Without a key, Settings opens first.
+    expect(find.textContaining('version'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
-    for (final label in ['Matches', 'Combo', 'Chat', 'Agent']) {
+    Future<void> nav(String label) async {
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationBar),
@@ -119,57 +142,78 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    // The agent tab shows the history it reads.
-    expect(find.text('Study my history'), findsOneWidget);
-    final h = app.historyText();
-    expect(h, contains('Chelsea 2-1 Fulham'));
-    expect(h, contains('User "Both teams score: yes"'));
-    expect(h, contains('WON'));
+    for (final label in ['Bets', 'Agent', 'Utayac', 'Odds Lab', 'Matches']) {
+      await nav(label);
+    }
+    expect(find.text('Combo challenge'), findsNothing);
 
-    // Open a match and choose bets.
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Matches'),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final card = find.text('Arsenal\nEverton');
-    if (card.evaluate().isNotEmpty) {
-      await tester.tap(card);
+    // The history the agent remembers.
+    final hist = app.historyText();
+    expect(hist, contains('Chelsea 2-1 Fulham'));
+    expect(hist, contains('WON'));
+
+    final today = app.matchesOn(0).any((r) => r.fx.id == 1);
+    if (today) {
+      // The match page: only the two teams.
+      await tester.tap(find.byKey(const Key('match:1')));
       await tester.pumpAndSettle();
-      final pageScroll = find
-          .descendant(
-            of: find.byType(MatchPage),
-            matching: find.byType(Scrollable),
-          )
-          .first;
-      // Choose your picks with the option buttons.
-      for (final id in ['X', 'BTTS_Y', 'E:-1:1', 'AU1.5', 'GBH_Y']) {
+      expect(find.text('This season'), findsOneWidget);
+      final page = find.byType(Scrollable).last;
+      await tester.scrollUntilVisible(
+        find.text('Line-ups'),
+        400,
+        scrollable: page,
+      );
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      // Your bets, with the betting-app list.
+      await nav('Bets');
+      await tester.tap(find.text('You'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('open:1')));
+      await tester.pumpAndSettle();
+      final list = find.byType(Scrollable).at(1);
+      for (final id in ['1X', 'BTTS_Y', 'O2.5', 'W1H_Y']) {
         final opt = find.byKey(Key('opt:$id'));
-        await tester.scrollUntilVisible(opt, 300, scrollable: pageScroll);
+        await tester.scrollUntilVisible(opt, 300, scrollable: list);
         await tester.pumpAndSettle();
         await tester.tap(opt);
         await tester.pumpAndSettle();
       }
       expect(
         app.records[1]!.picks.map((b) => b.marketId),
-        containsAll(['X', 'BTTS_Y', 'E:-1:1', 'AU1.5', 'GBH_Y']),
+        containsAll(['1X', 'BTTS_Y', 'O2.5', 'W1H_Y']),
       );
-      expect(app.records[1]!.picks.first.odds, isNotNull);
-      final decide = find.text('Make the best decision');
-      await tester.scrollUntilVisible(decide, -300, scrollable: pageScroll);
+
+      // Combos: yours, Utayac's and the agent's.
+      await tester.tap(find.text('Combo'));
       await tester.pumpAndSettle();
-      await tester.tap(decide);
+      expect(find.text('Your combo'), findsOneWidget);
+      expect(app.comboFor('you', 0)!.legs.length, 4);
+      expect(app.comboFor('agent', 0), isNotNull);
+      final del = find.byKey(const Key('del:1:W1H_Y'));
+      await tester.ensureVisible(del);
+      await tester.pumpAndSettle();
+      await tester.tap(del);
+      await tester.pumpAndSettle();
+      expect(app.comboFor('you', 0)!.legs.length, 3);
+
+      // The agent decides (math only without a DeepSeek key).
+      await nav('Agent');
+      await tester.tap(find.byKey(const Key('agent:decide')));
       await tester.pumpAndSettle();
       expect(app.records[1]!.best, isNotNull);
-      expect(find.textContaining('Best decision: '), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('Explain with AI'),
-        300,
-        scrollable: pageScroll,
+      expect(
+        find.textContaining('Agent bet: ', skipOffstage: false),
+        findsWidgets,
       );
-      await tester.pumpAndSettle();
+
+      // The lab compares the three combos.
+      await nav('Odds Lab');
+      expect(find.text('Combo challenge'), findsOneWidget);
+      expect(find.textContaining('Step by step'), findsWidgets);
     }
     expect(tester.takeException(), isNull);
   });

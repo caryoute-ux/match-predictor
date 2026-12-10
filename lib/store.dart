@@ -2,10 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart' show ChangeNotifier;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
+import 'insight.dart';
 import 'markets.dart';
 import 'model.dart';
 import 'models.dart';
@@ -17,6 +19,9 @@ const betGroups = [
   'Handicap',
   'Both teams to score',
   'Goal in each half',
+  'Win a half',
+  'Next goal',
+  'Substitute to score',
   'Team totals',
   'Total goals',
 ];
@@ -28,7 +33,14 @@ class AppState extends ChangeNotifier {
   final List<Combo> combos = [];
   final List<ChatMsg> general = [];
   Map<String, List<List<int>>> statsCache =
-      {}; // comp -> [homeId, awayId, ftH, ftA, kickoffMs]
+      {}; // comp -> [homeId, awayId, ftH, ftA, kickoffMs, htH, htA]
+  Map<int, String> clubs = {}; // team id -> name
+
+  // Old seasons (football-data.co.uk), studied on the phone.
+  OldStudy? oldBase; // finished seasons, loaded once
+  OldStudy? oldNow; // this season, loaded again every day
+  String? oldInfo;
+  bool oldLoading = false;
   Map<String, int> statsTime = {};
   List<NewsItem> news = [];
   DateTime? newsTime;
@@ -83,6 +95,7 @@ class AppState extends ChangeNotifier {
   }
 
   void changed() {
+    syncCombos();
     notifyListeners();
     save();
   }
@@ -110,6 +123,9 @@ class AppState extends ChangeNotifier {
     'rules': rules,
     'agentChat': agentChat.map((c) => c.toJson()).toList(),
     'ttried': tournamentsTried,
+    'clubs': clubs.map((k, v) => MapEntry('$k', v)),
+    'oldBase': oldBase?.toJson(),
+    'oldNow': oldNow?.toJson(),
   });
 
   /// Backup export without the keys.
@@ -193,6 +209,13 @@ class AppState extends ChangeNotifier {
           (j['agentChat'] as List? ?? []).map((c) => ChatMsg.fromJson(c)),
         );
     }
+    if (j['clubs'] != null) {
+      clubs = (j['clubs'] as Map).map(
+        (k, v) => MapEntry(int.parse(k as String), v as String),
+      );
+    }
+    if (j['oldBase'] != null) oldBase = OldStudy.fromJson(j['oldBase']);
+    if (j['oldNow'] != null) oldNow = OldStudy.fromJson(j['oldNow']);
     if (save) {
       relearn();
       changed();
@@ -248,17 +271,25 @@ class AppState extends ChangeNotifier {
       final api = FootballApi(settings.footballKey);
       final now = DateTime.now();
       final today = DateTime(now.year, now.month, now.day);
-      final fixtures = await api.matches(
-        today,
-        today.add(const Duration(days: 1)),
-        comps,
-      );
+      // The calendar: 7 days back and 7 days ahead.
+      final fixtures = [
+        ...await api.matches(
+          today.subtract(const Duration(days: 7)),
+          today.subtract(const Duration(days: 1)),
+          comps,
+        ),
+        ...await api.matches(today, today.add(const Duration(days: 7)), comps),
+      ];
 
       // Results of past matches that are still open.
       await _updateResults(api);
 
       // Season statistics, one request per league, kept for 12 hours.
-      final need = <String>{...fixtures.map((f) => f.comp)};
+      final need = <String>{
+        ...fixtures
+            .where((f) => f.kickoff.difference(now.toUtc()).inDays < 3)
+            .map((f) => f.comp),
+      };
       if (need.contains('CL')) need.addAll(comps.where((c) => c != 'CL'));
       for (final c in need) {
         await _loadLeague(api, c);
@@ -266,6 +297,12 @@ class AppState extends ChangeNotifier {
 
       for (final f in fixtures) {
         _upsert(f);
+        if (f.finished) {
+          final r = records[f.id]!;
+          r.fx.htH = f.htH;
+          r.fx.htA = f.htA;
+          _settle(r);
+        }
       }
       lastRefresh = DateTime.now();
       status = '';
@@ -274,6 +311,7 @@ class AppState extends ChangeNotifier {
       await refreshOdds();
       await _closingOdds();
       relearn();
+      loadOld();
     } on ApiError catch (e) {
       error = e.message;
     } catch (e) {
@@ -285,7 +323,10 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadLeague(FootballApi api, String comp) async {
     final t = statsTime[comp];
+    final rows = statsCache[comp];
     final fresh =
+        rows != null &&
+        rows.every((e) => e.length >= 7) &&
         t != null &&
         DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(t)) <
             const Duration(hours: 12);
@@ -302,9 +343,15 @@ class AppState extends ChangeNotifier {
               m.ftH!,
               m.ftA!,
               m.kickoff.millisecondsSinceEpoch,
+              m.htH ?? -1,
+              m.htA ?? -1,
             ],
           )
           .toList();
+      for (final m in ms) {
+        clubs[m.homeId] = m.home;
+        clubs[m.awayId] = m.away;
+      }
       statsTime[comp] = DateTime.now().millisecondsSinceEpoch;
       _leagues.remove(comp);
     }
@@ -415,7 +462,7 @@ class AppState extends ChangeNotifier {
         ? null
         : predict(r.fx.home, r.fx.away, r.lhMarket!, r.laMarket!).byIdMap;
     final keep = {for (final b in r.app) b.marketId: b};
-    r.app = chooseAppBets(
+    r.app = utayacBets(
       p,
       prices,
       settings.lo,
@@ -810,12 +857,20 @@ class AppState extends ChangeNotifier {
   void _settle(MatchRecord r) {
     final f = r.fx;
     for (final b in r.allBets) {
-      b.won = settle(b.marketId, f.ftH!, f.ftA!, f.htH, f.htA);
+      final o = outcome(b.marketId, f.ftH!, f.ftA!, f.htH, f.htA);
+      b.won = o == Outcome.won ? true : (o == Outcome.lost ? false : null);
+      b.res = o == Outcome.back
+          ? 'back'
+          : (o == Outcome.unknown ? 'unknown' : null);
     }
     for (final c in combos) {
       for (final l in c.legs) {
         if (l.matchId == f.id) {
-          l.won = settle(l.marketId, f.ftH!, f.ftA!, f.htH, f.htA);
+          final o = outcome(l.marketId, f.ftH!, f.ftA!, f.htH, f.htA);
+          // Stake back counts as a winning leg at odds 1.
+          l.won = o == Outcome.lost
+              ? false
+              : (o == Outcome.unknown ? null : true);
         }
       }
     }
@@ -970,27 +1025,62 @@ The number is how much you agree with that bet now.''';
 
   bool generalThinking = false;
 
+  static final _checkRe = RegExp(
+    r'^\s*CHECK\s*\|\s*([^|\n]+?)\s*(?:\|\s*(.*))?$',
+    multiLine: true,
+  );
+  static final _factRe = RegExp(
+    r'^\s*FACT\s*\|\s*(\d+)\s*\|\s*(.+)$',
+    multiLine: true,
+  );
+
+  /// Chat with Utayac. When the user tells it something new, Utayac checks it
+  /// against the news and the data, and tells the agent what is confirmed.
   Future<void> sendGeneral(String text) async {
     if (generalThinking || text.trim().isEmpty) return;
     general.add(ChatMsg('user', text.trim(), DateTime.now()));
     generalThinking = true;
     changed();
     try {
+      await _loadNewsIfOld();
       final up = [...matchesOn(0), ...matchesOn(1)];
       final lines = up
           .map((r) {
             final p = predictionFor(r);
-            return '- ${r.fx.home} vs ${r.fx.away} (${r.fx.compName}): home ${pct(p.home)}, draw ${pct(p.draw)}, away ${pct(p.away)}; app bets: ${r.app.map((b) => '${b.label} ${pct(b.prob)}').join(', ')}';
+            final d = danger(r);
+            return '- [${r.fx.id}] ${r.fx.home} vs ${r.fx.away} (${r.fx.compName}): '
+                'home ${pct(p.home)}, draw ${pct(p.draw)}, away ${pct(p.away)}, both score ${pct(p.btts)}. '
+                'Utayac bets: ${r.app.map((b) => '${b.label} ${pct(b.prob)}${b.odds == null ? '' : ' @${b.odds!.toStringAsFixed(2)}'}').join(', ')}. '
+                '${r.picks.isEmpty ? '' : 'User picks: ${r.picks.map((b) => b.label).join(', ')}. '}'
+                '${r.best == null ? '' : 'Agent bet: ${r.best!.label}. '}'
+                'Danger ${d.label}: ${d.text}${r.note.isEmpty ? '' : ' Notes: ${r.note}'}';
           })
+          .join('\n');
+      final heads = news
+          .take(60)
+          .map(
+            (n) =>
+                '- [${n.source}${n.date == null ? '' : ', ${ymd(n.date!)}'}] ${n.title}',
+          )
           .join('\n');
       final sys =
           '''
-You help the user choose football bets. Simple English (B2 level), short sentences, no tables.
-Use ONLY the numbers below. Never invent news, injuries or numbers. If you don't know, say so.
-The user's odds range is ${settings.lo.toStringAsFixed(2)} to ${settings.hi.toStringAsFixed(2)}.
-Remember: in a combo, the chances multiply. Warn about combos with more than 3 picks.
+You are Utayac, the football assistant in a betting app. You work with the app's agent, who makes the final bets.
+Write in simple English (B2 level), short sentences, no tables. You can discuss and argue, but stay honest.
+Use ONLY the numbers and news below. Never invent news, injuries, line-ups or numbers. If you don't know, say so.
+When the user tells you a fact (an injury, a line-up, news), CHECK it against the news headlines below:
+- The FIRST line of your answer must be exactly one of:
+  CHECK|confirmed|<the sources that say it>
+  CHECK|not confirmed|<short reason>
+  CHECK|none   (when the user gave no fact to check)
+- If a fact is confirmed and it is about one of the matches below, add one line: FACT|<match number in brackets>|<the fact in a few words>
+  The agent will use it. Then say how it changes the chances.
+- If it is not confirmed, say you keep it as the user's opinion.
+The user's odds range is ${settings.lo.toStringAsFixed(2)} to ${settings.hi.toStringAsFixed(2)}. In a combo, chances multiply.
 Matches today and tomorrow:
 ${lines.isEmpty ? '(no matches loaded)' : lines}
+News headlines:
+${heads.isEmpty ? '(none loaded)' : heads}
 What we learned from past matches:
 ${memory()}''';
       final msgs = <Map<String, String>>[
@@ -1002,17 +1092,31 @@ ${memory()}''';
             .map(
               (c) => {
                 'role': c.role == 'user' ? 'user' : 'assistant',
-                'content': c.text,
+                'content': c.text.startsWith('§')
+                    ? c.text.substring(c.text.indexOf('\n') + 1)
+                    : c.text,
               },
             ),
       ];
-      general.add(
-        ChatMsg(
-          'ai',
-          await DeepSeek(settings.deepseekKey).chat(msgs),
-          DateTime.now(),
-        ),
-      );
+      var reply = await DeepSeek(settings.deepseekKey).chat(msgs);
+      for (final m in _factRe.allMatches(reply)) {
+        final r = records[int.parse(m.group(1)!)];
+        if (r != null) {
+          final f = 'Checked by Utayac: ${m.group(2)!.trim()}';
+          r.note = r.note.isEmpty ? f : '${r.note}\n$f';
+        }
+      }
+      reply = reply.replaceAll(_factRe, '');
+      final c = _checkRe.firstMatch(reply);
+      var head = '';
+      if (c != null) {
+        final kind = c.group(1)!.toLowerCase();
+        final why = (c.group(2) ?? '').trim();
+        if (kind.startsWith('confirmed')) head = '§c|$why\n';
+        if (kind.startsWith('not')) head = '§n|$why\n';
+        reply = reply.replaceAll(_checkRe, '');
+      }
+      general.add(ChatMsg('ai', head + reply.trim(), DateTime.now()));
     } on ApiError catch (e) {
       general.add(ChatMsg('ai', '⚠ ${e.message}', DateTime.now()));
     } catch (e) {
@@ -1288,6 +1392,475 @@ ${historyText()}''',
     return s.entries
         .map((e) => '${e.key} ${e.value.won}/${e.value.n}')
         .join(', ');
+  }
+
+  // ---------- Team details ----------
+
+  /// League results for a competition.
+  List<Played> played(String comp) =>
+      (statsCache[comp] ?? []).map(Played.fromRow).toList();
+
+  /// The league whose table we use for a team (its own league for the
+  /// Champions League).
+  String leagueFor(int teamId, String comp) {
+    if (comp != 'CL') return comp;
+    for (final c in leagueCodes.keys) {
+      if (c == 'CL') continue;
+      if ((statsCache[c] ?? []).any((e) => e[0] == teamId || e[1] == teamId)) {
+        return c;
+      }
+    }
+    return comp;
+  }
+
+  final Map<String, TeamDetail> _details = {};
+
+  TeamDetail teamDetail(MatchRecord r, bool home) {
+    final id = home ? r.fx.homeId : r.fx.awayId;
+    final comp = leagueFor(id, r.fx.comp);
+    final key = '$id/$comp/${statsTime[comp]}/${statsCache[comp]?.length}';
+    return _details[key] ??= TeamDetail.of(id, played(comp), home);
+  }
+
+  String clubName(int id) => clubs[id] ?? '?';
+
+  /// The team's next game after this one, from the loaded fixtures.
+  (int, String)? nextGame(MatchRecord r, int teamId) {
+    MatchRecord? best;
+    for (final o in records.values) {
+      if (o.fx.id == r.fx.id || !o.fx.kickoff.isAfter(r.fx.kickoff)) continue;
+      if (o.fx.homeId != teamId && o.fx.awayId != teamId) continue;
+      if (best == null || o.fx.kickoff.isBefore(best.fx.kickoff)) best = o;
+    }
+    if (best == null) return null;
+    final days = best.fx.kickoff.difference(r.fx.kickoff).inHours ~/ 24;
+    return (days, '${best.fx.home} – ${best.fx.away} (${best.fx.compName})');
+  }
+
+  Stake stake(MatchRecord r, bool home) {
+    final id = home ? r.fx.homeId : r.fx.awayId;
+    final n = nextGame(r, id);
+    return stakeOf(
+      teamDetail(r, home),
+      nextGameDays: n?.$1,
+      nextGameName: n?.$2,
+      cup: r.fx.comp == 'CL',
+    );
+  }
+
+  Danger danger(MatchRecord r) {
+    final p = predictionFor(r);
+    return dangerOf(
+      r.fx.home,
+      r.fx.away,
+      stake(r, true),
+      stake(r, false),
+      p.home,
+      p.away,
+    );
+  }
+
+  static const _injuryWords = [
+    'injur',
+    'ruled out',
+    ' out for',
+    'doubt',
+    'miss ',
+    'misses',
+    'suspend',
+    'ban ',
+    'hamstring',
+    'knee',
+    'ankle',
+    'fitness',
+    'sidelined',
+    'surgery',
+  ];
+  static const _lineupWords = [
+    'line-up',
+    'lineup',
+    'line up',
+    'starting xi',
+    'team news',
+    'starts',
+  ];
+
+  /// News about injuries and line-ups for a match.
+  (List<NewsItem>, List<NewsItem>) teamNews(MatchRecord r) {
+    final all = newsFor(news, r.fx.home, r.fx.away);
+    bool has(NewsItem n, List<String> w) {
+      final t = '${n.title} ${n.desc}'.toLowerCase();
+      return w.any(t.contains);
+    }
+
+    return (
+      all.where((n) => has(n, _injuryWords)).toList(),
+      all.where((n) => has(n, _lineupWords)).toList(),
+    );
+  }
+
+  // ---------- Combos: you, Utayac and the agent ----------
+
+  String dayKey(int offset) {
+    final n = DateTime.now();
+    return ymd(DateTime(n.year, n.month, n.day).add(Duration(days: offset)));
+  }
+
+  ComboLeg _leg(MatchRecord r, Bet b, {String? was, String? why}) => ComboLeg(
+    r.fx.id,
+    b.marketId,
+    b.label,
+    '${r.fx.home} – ${r.fx.away}',
+    b.prob,
+    odds: b.odds,
+    was: was,
+    why: why,
+  );
+
+  List<ComboLeg> _yourLegs(int offset) => [
+    for (final r in matchesOn(offset))
+      for (final b in r.picks) _leg(r, b),
+  ];
+
+  List<ComboLeg> _utayacLegs(int offset) {
+    final out = <ComboLeg>[];
+    for (final r in matchesOn(offset)) {
+      if (r.app.isEmpty || danger(r).high) continue;
+      // The odds zone that wins most (Odds Lab): 1.21 to 1.60.
+      final b = r.app.firstWhere((b) {
+        final o = b.odds ?? 1 / b.prob;
+        return o > 1.2 && o <= 1.6;
+      }, orElse: () => r.app.first);
+      out.add(_leg(r, b));
+    }
+    out.sort((a, b) => b.prob.compareTo(a.prob));
+    return out.take(3).toList();
+  }
+
+  List<ComboLeg> _agentLegs(int offset, List<ComboLeg> yours) {
+    if (yours.isEmpty) return _utayacLegs(offset);
+    final out = <ComboLeg>[];
+    for (final l in yours) {
+      final r = records[l.matchId]!;
+      final better = l.prob >= 0.72
+          ? null
+          : r.app.where((b) => b.prob > l.prob + 0.04).firstOrNull;
+      final leg = better == null
+          ? l
+          : _leg(
+              r,
+              better,
+              was: '${l.label} ${(l.odds ?? 1 / l.prob).toStringAsFixed(2)}',
+              why: groupOf(l.marketId) == 'Win'
+                  ? 'A win is risky here. This bet has a much better chance.'
+                  : ((l.odds ?? 0) > 1.8
+                        ? 'Odds above 1.80 lose too often in a combo.'
+                        : 'This bet on the same match is safer.'),
+            );
+      if (!out.any(
+        (x) => x.matchId == leg.matchId && x.marketId == leg.marketId,
+      )) {
+        out.add(leg);
+      }
+    }
+    return out;
+  }
+
+  /// Keeps today's and tomorrow's combos up to date until the first match
+  /// of a combo starts. Then the combo is fixed and waits for its results.
+  void syncCombos() {
+    for (final d in [0, 1]) {
+      final day = dayKey(d);
+      final yours = _yourLegs(d);
+      final legs = {
+        'you': yours,
+        'utayac': _utayacLegs(d),
+        'agent': _agentLegs(d, yours),
+      };
+      legs.forEach((who, l) {
+        final c = combos.where((c) => c.who == who && c.day == day).firstOrNull;
+        if (c != null &&
+            c.legs.any((x) => records[x.matchId]?.fx.started ?? true)) {
+          return;
+        }
+        if (l.isEmpty) {
+          if (c != null) combos.remove(c);
+          return;
+        }
+        if (c == null) {
+          combos.add(Combo(DateTime.now(), l, who: who, day: day));
+        } else {
+          c.legs = l;
+        }
+      });
+    }
+  }
+
+  Combo? comboFor(String who, int offset) =>
+      combos.where((c) => c.who == who && c.day == dayKey(offset)).firstOrNull;
+
+  /// Combos won and finished, per player.
+  (int, int) comboRecord(String who) {
+    final done = combos.where((c) => c.who == who && c.won != null);
+    return (done.where((c) => c.won!).length, done.length);
+  }
+
+  /// Delete one of your bets (from the combo and from your picks).
+  void removePick(int matchId, String marketId) {
+    final r = records[matchId];
+    if (r == null || r.fx.started) return;
+    r.picks.removeWhere((b) => b.marketId == marketId);
+    changed();
+  }
+
+  // ---------- The agent's own bets ----------
+
+  bool agentDeciding = false;
+  String? agentInfo;
+  static final _agentRe = RegExp(
+    r'^\s*AGENT\s*\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+)$',
+    multiLine: true,
+  );
+
+  /// The math choice: the best mix of chance and odds among Utayac's bets
+  /// and yours, careful with dangerous games.
+  Bet? _agentMath(MatchRecord r) {
+    final d = danger(r);
+    final c = <String, Bet>{
+      for (final b in [...r.app, ...r.picks]) b.marketId: b,
+    };
+    if (c.isEmpty) return null;
+    double score(Bet b) {
+      final o = b.odds ?? 1 / b.prob;
+      var s = b.prob * o - 1;
+      if (r.app.any((x) => x.marketId == b.marketId) &&
+          r.picks.any((x) => x.marketId == b.marketId)) {
+        s += 0.03;
+      }
+      if (d.high && groupOf(b.marketId) == 'Win') s -= 0.1;
+      if (b.prob < 0.55) s -= 0.2;
+      return s;
+    }
+
+    final list = c.values.toList()
+      ..sort((a, b) => score(b).compareTo(score(a)));
+    return list.first;
+  }
+
+  /// The agent decides all of a day's matches: one AI call for the day.
+  Future<void> agentDecide(int offset) async {
+    if (agentDeciding) return;
+    final ms = matchesOn(offset).where((r) => !r.fx.started).toList();
+    if (ms.isEmpty) return;
+    agentDeciding = true;
+    agentInfo = null;
+    changed();
+    // 1. Math first, so there is always a decision.
+    for (final r in ms) {
+      final b = _agentMath(r);
+      if (b == null) continue;
+      r.best = Bet(
+        b.marketId,
+        b.label,
+        b.prob,
+        odds: b.odds,
+        statsP: b.statsP,
+        marketP: b.marketP,
+        openOdds: b.openOdds,
+      );
+      r.bestWhy =
+          'Numbers: ${pct(b.prob)} chance${b.odds == null ? '' : ', odds ${b.odds!.toStringAsFixed(2)}, value ${signedPct(b.prob * b.odds! - 1)}'}.';
+      r.feel = null;
+    }
+    // 2. Then the AI: it may choose any bet, and adds its feeling.
+    if (settings.deepseekKey.isNotEmpty) {
+      try {
+        await _loadNewsIfOld();
+        final txt = await DeepSeek(settings.deepseekKey).chat([
+          {'role': 'system', 'content': _agentDayPrompt(ms)},
+          {
+            'role': 'user',
+            'content':
+                'Decide every match. One line per match, exactly:\n'
+                'AGENT|<match number>|<bet id from its list>|<feeling: Calm game, Hot game, Trap game, Revenge game, Tired team or Must-win game>|<one sentence for the feeling> REASON: <one or two sentences with the numbers that decide>',
+          },
+        ]);
+        for (final m in _agentRe.allMatches(txt)) {
+          final r = records[int.parse(m.group(1)!)];
+          if (r == null || r.fx.started) continue;
+          final mk = predictionFor(r).byId(m.group(2)!.trim());
+          if (mk == null) continue;
+          final prices = pricesOf(r);
+          final rest = m.group(4)!.trim();
+          final i = rest.indexOf('REASON:');
+          final feelText = (i < 0 ? rest : rest.substring(0, i)).trim();
+          final reason = i < 0 ? '' : rest.substring(i + 7).trim();
+          r.best = Bet(
+            mk.id,
+            mk.label,
+            mk.p,
+            odds: prices[mk.id],
+            openOdds: r.quotes[mk.id]?.open,
+          );
+          r.bestWhy =
+              'Numbers: ${pct(mk.p)} chance${prices[mk.id] == null ? '' : ', odds ${prices[mk.id]!.toStringAsFixed(2)}, value ${signedPct(mk.p * prices[mk.id]! - 1)}'}. $reason'
+                  .trim();
+          r.feel = '${m.group(3)!.trim()}|$feelText';
+        }
+      } on ApiError catch (e) {
+        agentInfo =
+            'The AI could not answer (${e.message}). The agent used the math only.';
+      } catch (e) {
+        agentInfo = 'The AI could not answer. The agent used the math only.';
+      }
+    } else {
+      agentInfo =
+          'No DeepSeek key: the agent used the math only, without feeling.';
+    }
+    agentDeciding = false;
+    changed();
+  }
+
+  String _agentDayPrompt(List<MatchRecord> ms) {
+    final b = StringBuffer('''
+You are the agent of a football betting app. You make your own decision for each match: one bet.
+You may choose ANY bet from the match's list, even one that neither Utayac nor the user chose.
+Decide with the numbers first (chance, odds, value = chance × odds − 1), then the situation: what is at stake, danger, form, news.
+Some games are played with feelings (derby, revenge, a team that does not need the game, a tired team). Give your feeling, but never let it beat clear numbers.
+Use ONLY the data below. Never invent injuries or news. The user aims to WIN bets, not to get big odds. Odds range ${settings.lo.toStringAsFixed(2)}–${settings.hi.toStringAsFixed(2)}.
+What we learned from past matches:
+${memory()}
+''');
+    for (final r in ms) {
+      final p = predictionFor(r);
+      final prices = pricesOf(r);
+      final sh = stake(r, true), sa = stake(r, false), d = danger(r);
+      final th = teamDetail(r, true), ta = teamDetail(r, false);
+      final (inj, _) = teamNews(r);
+      final list = p.markets
+          .where((m) {
+            if (!m.auto || m.p < 0.5) return false;
+            final o = prices[m.id] ?? m.fairOdds;
+            return o >= settings.lo - 0.001 && o <= settings.hi + 0.3;
+          })
+          .map(
+            (m) =>
+                '  ${m.id} = ${m.label}: chance ${pct(m.p)}, ${prices[m.id] == null ? 'fair odds ${m.fairOdds.toStringAsFixed(2)}' : 'odds ${prices[m.id]!.toStringAsFixed(2)}'}',
+          )
+          .join('\n');
+      b.writeln('''
+MATCH ${r.fx.id}: ${r.fx.home} vs ${r.fx.away} (${r.fx.compName})
+Chances: home ${pct(p.home)}, draw ${pct(p.draw)}, away ${pct(p.away)}. Expected goals ${r.lh.toStringAsFixed(2)}-${r.la.toStringAsFixed(2)}.
+${r.fx.home}: ${sh.label}. ${sh.why} Last games: ${th.form}.
+${r.fx.away}: ${sa.label}. ${sa.why} Last games: ${ta.form}.
+Danger ${d.label}: ${d.text}
+Utayac bets: ${r.app.map((x) => '${x.marketId} (${x.label})').join(', ')}
+User bets: ${r.picks.isEmpty ? 'none' : r.picks.map((x) => '${x.marketId} (${x.label})').join(', ')}
+Injury news: ${inj.isEmpty ? 'none found' : inj.take(3).map((n) => n.title).join(' / ')}
+Notes: ${r.note.isEmpty ? '-' : r.note}
+Bets to choose from:
+$list''');
+    }
+    return b.toString();
+  }
+
+  // ---------- Odds Lab ----------
+
+  /// Our own bets with odds, by odds band.
+  List<Band> ownBands() {
+    final bands = newBands();
+    for (final r in records.values) {
+      for (final b in r.allBets) {
+        if (b.won == null || b.odds == null) continue;
+        final band = bandOf(bands, b.odds!);
+        if (band == null) continue;
+        band.n++;
+        band.said += 1 / b.odds!;
+        if (b.won!) band.won++;
+      }
+    }
+    return bands;
+  }
+
+  /// Old seasons and this season together.
+  OldStudy? get oldStudy {
+    if (oldBase == null && oldNow == null) return null;
+    final o = OldStudy();
+    for (final x in [oldBase, oldNow]) {
+      if (x == null) continue;
+      final j = x.toJson();
+      final bl = j['b'] as List;
+      for (int i = 0; i < o.bands.length && i < bl.length; i++) {
+        o.bands[i].addJson(bl[i]);
+      }
+      (j['s'] as Map).forEach((k, v) => o.sit[k]?.addJson(v));
+      o.matches += x.matches;
+      o.files += x.files;
+    }
+    o.at = oldNow?.at ?? oldBase?.at;
+    return o;
+  }
+
+  /// Downloads old seasons once, and this season once a day, then studies
+  /// them on the phone.
+  Future<void> loadOld({bool force = false}) async {
+    if (oldLoading) return;
+    final now = DateTime.now();
+    final needBase = oldBase == null || oldBase!.files == 0;
+    final needNow =
+        force ||
+        oldNow == null ||
+        oldNow!.at == null ||
+        now.difference(oldNow!.at!) > const Duration(hours: 20);
+    if (!needBase && !needNow) return;
+    oldLoading = true;
+    oldInfo = 'Studying old seasons…';
+    notifyListeners();
+    final codes = seasonCodes(now, 4);
+    Future<String?> get(String season, String file) async {
+      try {
+        final r = await http
+            .get(
+              Uri.parse(
+                'https://www.football-data.co.uk/mmz4281/$season/$file.csv',
+              ),
+            )
+            .timeout(const Duration(seconds: 25));
+        return r.statusCode == 200 ? r.body : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    try {
+      if (needBase) {
+        final o = OldStudy();
+        for (final season in codes.skip(1)) {
+          for (final f in oldLeagueFiles.values) {
+            final t = await get(season, f);
+            if (t != null) o.addCsv(t);
+          }
+        }
+        o.at = now;
+        if (o.files > 0) oldBase = o;
+      }
+      if (needNow) {
+        final o = OldStudy();
+        for (final f in oldLeagueFiles.values) {
+          final t = await get(codes.first, f);
+          if (t != null) o.addCsv(t);
+        }
+        o.at = now;
+        if (o.files > 0 || oldNow == null) oldNow = o;
+      }
+      final s = oldStudy;
+      oldInfo = s == null || s.files == 0
+          ? 'Old seasons could not be loaded. The app will try again later.'
+          : null;
+    } finally {
+      oldLoading = false;
+      changed();
+    }
   }
 
   Map<String, Score> scores() {

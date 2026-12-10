@@ -101,6 +101,7 @@ class Bet {
   int? aiAgree; // AI agreement, 1..100
   int? myAgree; // your agreement, 1..100
   bool? won;
+  String? res; // 'back' = stake back, 'unknown' = the free data cannot tell
 
   Bet(
     this.marketId,
@@ -116,6 +117,7 @@ class Bet {
     this.aiAgree,
     this.myAgree,
     this.won,
+    this.res,
   });
 
   /// Expected value per 1 unit: +0.05 means +5%.
@@ -135,6 +137,7 @@ class Bet {
     'aa': aiAgree,
     'ma': myAgree,
     'w': won,
+    'x': res,
   };
 
   factory Bet.fromJson(Map<String, dynamic> j) => Bet(
@@ -151,6 +154,7 @@ class Bet {
     aiAgree: j['aa'],
     myAgree: j['ma'],
     won: j['w'],
+    res: j['x'],
   );
 }
 
@@ -201,6 +205,7 @@ class MatchRecord {
   List<Bet> picks; // your picks
   Bet? best; // best decision
   String? bestWhy;
+  String? feel; // agent's feeling: "label|text"
   String note;
   String? aiWhy;
   String? lesson;
@@ -223,6 +228,7 @@ class MatchRecord {
     List<Bet>? picks,
     this.best,
     this.bestWhy,
+    this.feel,
     this.note = '',
     this.aiWhy,
     this.lesson,
@@ -255,6 +261,7 @@ class MatchRecord {
     'picks': picks.map((b) => b.toJson()).toList(),
     'best': best?.toJson(),
     'bestWhy': bestWhy,
+    'feel': feel,
     'note': note,
     'aiWhy': aiWhy,
     'lesson': lesson,
@@ -284,6 +291,7 @@ class MatchRecord {
         ? Bet.fromJson(j['best'])
         : (j['our'] != null ? Bet.fromJson(j['our']) : null),
     bestWhy: j['bestWhy'],
+    feel: j['feel'],
     note: j['note'] ?? '',
     aiWhy: j['aiWhy'],
     lesson: j['lesson'],
@@ -302,6 +310,8 @@ class ComboLeg {
   final String marketId, label, matchName;
   final double prob;
   final double? odds;
+  final String? was; // the bet the agent replaced
+  final String? why; // why the agent replaced it
   bool? won;
   ComboLeg(
     this.matchId,
@@ -311,7 +321,10 @@ class ComboLeg {
     this.prob, {
     this.odds,
     this.won,
+    this.was,
+    this.why,
   });
+
   Map<String, dynamic> toJson() => {
     'id': matchId,
     'm': marketId,
@@ -320,6 +333,8 @@ class ComboLeg {
     'p': prob,
     'o': odds,
     'w': won,
+    if (was != null) 'was': was,
+    if (why != null) 'why': why,
   };
   factory ComboLeg.fromJson(Map<String, dynamic> j) => ComboLeg(
     j['id'],
@@ -329,14 +344,18 @@ class ComboLeg {
     (j['p'] as num).toDouble(),
     odds: _d(j['o']),
     won: j['w'],
+    was: j['was'],
+    why: j['why'],
   );
 }
 
 class Combo {
   final DateTime created;
-  final List<ComboLeg> legs;
+  List<ComboLeg> legs;
   double? odds;
-  Combo(this.created, this.legs, {this.odds});
+  String who; // 'you', 'utayac' or 'agent' ('' = old combo)
+  String day; // like 2026-12-09
+  Combo(this.created, this.legs, {this.odds, this.who = '', this.day = ''});
 
   double get prob => legs.fold(1.0, (s, l) => s * l.prob);
 
@@ -351,11 +370,15 @@ class Combo {
     'c': created.toIso8601String(),
     'legs': legs.map((l) => l.toJson()).toList(),
     'o': odds,
+    'who': who,
+    'day': day,
   };
   factory Combo.fromJson(Map<String, dynamic> j) => Combo(
     DateTime.parse(j['c']),
     (j['legs'] as List).map((l) => ComboLeg.fromJson(l)).toList(),
     odds: _d(j['o']),
+    who: j['who'] ?? '',
+    day: j['day'] ?? '',
   );
 }
 

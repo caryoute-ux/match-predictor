@@ -5,7 +5,7 @@ import '../markets.dart';
 import '../models.dart';
 import '../store.dart';
 import '../widgets.dart';
-import 'match_page.dart';
+import 'team_page.dart';
 
 class MatchesScreen extends StatefulWidget {
   const MatchesScreen({super.key});
@@ -16,6 +16,13 @@ class MatchesScreen extends StatefulWidget {
 class _MatchesScreenState extends State<MatchesScreen> {
   int day = 0;
   String league = 'All';
+  final cal = ScrollController(initialScrollOffset: 6 * 66.0);
+
+  @override
+  void dispose() {
+    cal.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -31,63 +38,66 @@ class _MatchesScreenState extends State<MatchesScreen> {
         final list = all
             .where((r) => league == 'All' || r.fx.comp == league)
             .toList();
-        return DefaultTabController(
-          length: 2,
-          child: Scaffold(
-            appBar: AppBar(
-              title: const Text('Matches'),
-              actions: [
-                IconButton(
-                  onPressed: app.loading
-                      ? null
-                      : () => app.refresh(force: true),
-                  icon: const Icon(Icons.refresh),
-                  tooltip: 'Refresh',
-                ),
+        return Scaffold(
+          appBar: AppBar(
+            titleSpacing: 12,
+            title: const Row(
+              children: [
+                AppLogo(size: 32),
+                SizedBox(width: 10),
+                Text('Matches'),
               ],
-              bottom: TabBar(
-                onTap: (i) => setState(() => day = i),
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white70,
-                indicatorColor: hot,
-                tabs: const [
-                  Tab(text: 'Today'),
-                  Tab(text: 'Tomorrow'),
-                ],
+            ),
+            actions: [
+              IconButton(
+                onPressed: app.loading ? null : () => app.refresh(force: true),
+                icon: const Icon(Icons.refresh),
+                tooltip: 'Refresh',
+              ),
+              settingsButton(context),
+            ],
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(86),
+              child: SizedBox(
+                height: 86,
+                child: ListView(
+                  controller: cal,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                  children: [for (int d = -7; d <= 7; d++) _dayChip(d)],
+                ),
               ),
             ),
-            body: RefreshIndicator(
-              onRefresh: () => app.refresh(force: true),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                children: [
-                  if (app.loading)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Row(
-                        children: [
-                          const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          body: RefreshIndicator(
+            onRefresh: () => app.refresh(force: true),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                if (app.loading) _loadingRow(),
+                if (app.error != null)
+                  InfoBox(color: Colors.red, child: Text(app.error!)),
+                if (app.settings.footballKey.isEmpty)
+                  InfoBox(
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Add your free football key in Settings to load the matches.',
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(child: Text(app.status)),
-                        ],
-                      ),
+                        ),
+                        TextButton(
+                          onPressed: () => openSettings(context),
+                          child: const Text('Settings'),
+                        ),
+                      ],
                     ),
-                  if (app.error != null)
-                    Card(
-                      color: Colors.red.withValues(alpha: 0.12),
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(app.error!),
-                      ),
-                    ),
-                  SizedBox(
-                    height: 44,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
+                  ),
+                Heading(dayName(day)),
+                if (lgs.length > 2)
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
                       children: [
                         for (final l in lgs)
                           Padding(
@@ -103,19 +113,17 @@ class _MatchesScreenState extends State<MatchesScreen> {
                       ],
                     ),
                   ),
-                  if (list.isEmpty && !app.loading)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 40),
-                      child: Text(
-                        app.settings.footballKey.isEmpty
-                            ? 'Add your football data key in Settings to see matches.'
-                            : 'No matches in your leagues on this day. Pull down to refresh.',
-                        textAlign: TextAlign.center,
-                      ),
+                if (list.isEmpty && !app.loading)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 24),
+                    child: Hint(
+                      day < 0
+                          ? 'No matches saved for this day. The app only knows days when it was open.'
+                          : 'No matches in your leagues on this day.',
                     ),
-                  ..._grouped(list),
-                ],
-              ),
+                  ),
+                ..._grouped(list),
+              ],
             ),
           ),
         );
@@ -123,45 +131,108 @@ class _MatchesScreenState extends State<MatchesScreen> {
     );
   }
 
+  Widget _loadingRow() => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      children: [
+        const SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        const SizedBox(width: 10),
+        Expanded(child: Text(app.status)),
+      ],
+    ),
+  );
+
+  Widget _dayChip(int d) {
+    final on = d == day;
+    final date = DateTime.now().add(Duration(days: d));
+    const w = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    final has = app.matchesOn(d).isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Material(
+        color: on ? Colors.white : Colors.white.withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          key: Key('day:$d'),
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => setState(() => day = d),
+          child: SizedBox(
+            width: 58,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  d == 0 ? 'Today' : w[date.weekday - 1],
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: on ? pitch : Colors.white70,
+                  ),
+                ),
+                Text(
+                  '${date.day}',
+                  style: TextStyle(
+                    fontSize: 20,
+                    height: 1.15,
+                    fontWeight: FontWeight.w800,
+                    color: on ? pitch : Colors.white,
+                  ),
+                ),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: has ? hot : Colors.transparent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   List<Widget> _grouped(List<MatchRecord> list) {
     final out = <Widget>[];
-    String last = '';
+    String? last;
     for (final r in list) {
       if (r.fx.comp != last) {
         last = r.fx.comp;
         out.add(
           Padding(
-            padding: const EdgeInsets.fromLTRB(0, 14, 0, 6),
+            padding: const EdgeInsets.fromLTRB(2, 16, 0, 6),
             child: Text(
-              leagueCodes[r.fx.comp] ?? r.fx.compName,
+              r.fx.compName,
               style: TextStyle(
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
                 color: Theme.of(context).hintColor,
               ),
             ),
           ),
         );
       }
-      out.add(MatchCard(r));
+      out.add(_card(r));
     }
     return out;
   }
-}
 
-class MatchCard extends StatelessWidget {
-  final MatchRecord r;
-  const MatchCard(this.r, {super.key});
-  @override
-  Widget build(BuildContext context) {
-    final p = app.predictionFor(r);
-    final f = r.fx;
+  Widget _card(MatchRecord r) {
+    final hint = Theme.of(context).hintColor;
+    final finished = r.fx.finished;
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: InkWell(
+        key: Key('match:${r.fx.id}'),
         borderRadius: BorderRadius.circular(12),
-        onTap: () =>
-            Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => MatchPage(r.fx.id))),
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => TeamPage(matchId: r.fx.id))),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -170,103 +241,44 @@ class MatchCard extends StatelessWidget {
               Row(
                 children: [
                   SizedBox(
-                    width: 52,
+                    width: 56,
                     child: Text(
-                      fmtTime(f.kickoff),
+                      fmtTime(r.fx.kickoff),
                       style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
                       ),
                     ),
                   ),
                   Expanded(
                     child: Text(
-                      '${f.home}\n${f.away}',
+                      '${r.fx.home}\n${r.fx.away}',
                       style: const TextStyle(
+                        fontSize: 16,
                         fontWeight: FontWeight.w600,
                         height: 1.3,
                       ),
                     ),
                   ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        f.finished
-                            ? '${f.ftH}–${f.ftA}'
-                            : '${p.likelyH}–${p.likelyA}',
-                        style: const TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Text(
-                        f.finished
-                            ? 'final score'
-                            : (f.started ? 'started' : 'likely score'),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).hintColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      flex: (p.home * 1000).round(),
-                      child: Container(height: 8, color: pitch),
-                    ),
-                    const SizedBox(width: 2),
-                    Expanded(
-                      flex: (p.draw * 1000).round(),
-                      child: Container(height: 8, color: Colors.grey.shade400),
-                    ),
-                    const SizedBox(width: 2),
-                    Expanded(
-                      flex: (p.away * 1000).round(),
-                      child: Container(
-                        height: 8,
-                        color: Colors.blueGrey.shade800,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: Text(
-                      'Home ${pct(p.home)}',
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                  ),
-                  Flexible(
-                    child: Text(
-                      'Draw ${pct(p.draw)}',
+                  if (finished)
+                    Text(
+                      '${r.fx.ftH}\n${r.fx.ftA}',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 13),
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
+                      ),
+                    )
+                  else if (r.fx.started)
+                    Text(
+                      r.fx.status == 'VOID' ? 'No result' : 'Playing',
+                      style: const TextStyle(color: hot),
                     ),
-                  ),
-                  Flexible(
-                    child: Text(
-                      'Away ${pct(p.away)}',
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                  ),
                 ],
               ),
-              for (final b in r.app) _line(context, 'App', hot, b),
-              for (final b in r.picks) _line(context, 'You', youBlue, b),
-              if (r.best != null) _line(context, 'Best', ourPurple, r.best!),
+              const SizedBox(height: 12),
+              if (finished) ..._results(r) else ..._chances(r, hint),
             ],
           ),
         ),
@@ -274,23 +286,107 @@ class MatchCard extends StatelessWidget {
     );
   }
 
-  Widget _line(BuildContext context, String who, Color c, Bet b) => Padding(
-    padding: const EdgeInsets.only(top: 8),
-    child: Row(
-      children: [
-        Tag(who, bg: c),
-        const SizedBox(width: 8),
-        Expanded(child: Text(b.label)),
-        if (b.won != null)
-          wonIcon(b.won)
-        else
-          Text(
-            pct(b.prob),
-            style: const TextStyle(fontWeight: FontWeight.bold),
+  List<Widget> _chances(MatchRecord r, Color hint) {
+    final p = app.predictionFor(r);
+    Widget seg(double v, Color c) => Expanded(
+      flex: (v * 1000).round().clamp(1, 1000),
+      child: Container(
+        height: 8,
+        margin: const EdgeInsets.symmetric(horizontal: 1),
+        decoration: BoxDecoration(
+          color: c,
+          borderRadius: BorderRadius.circular(4),
+        ),
+      ),
+    );
+    final small = TextStyle(fontSize: 13.5, color: hint);
+    const bold = TextStyle(fontWeight: FontWeight.w700);
+    return [
+      Row(
+        children: [
+          seg(p.home, pitch),
+          seg(p.draw, Colors.grey.shade400),
+          seg(p.away, pitchDark.withValues(alpha: 0.85)),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: [
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                text: '${shortName(r.fx.home)} ',
+                style: small,
+                children: [TextSpan(text: pct(p.home), style: bold)],
+              ),
+            ),
           ),
-        const SizedBox(width: 6),
-        OddsBox(b.odds ?? 1 / b.prob, estimated: b.odds == null || b.estOdds),
-      ],
-    ),
-  );
+          Text.rich(
+            TextSpan(
+              text: 'Draw ',
+              style: small,
+              children: [TextSpan(text: pct(p.draw), style: bold)],
+            ),
+          ),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                text: '${shortName(r.fx.away)} ',
+                style: small,
+                children: [TextSpan(text: pct(p.away), style: bold)],
+              ),
+              textAlign: TextAlign.right,
+            ),
+          ),
+        ],
+      ),
+      const Divider(height: 20),
+      Row(
+        children: [
+          const Expanded(child: Text('Both teams to score')),
+          Text(
+            pct(p.btts),
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  List<Widget> _results(MatchRecord r) {
+    Widget line(String who, Bet b) => Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 62,
+            child: Text(
+              players[who]!,
+              style: TextStyle(
+                color: playerColor(who),
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+            ),
+          ),
+          Expanded(child: Text(b.label, style: const TextStyle(fontSize: 14))),
+          if (b.res == 'back')
+            const Text('stake back', style: TextStyle(fontSize: 12))
+          else if (b.res == 'unknown')
+            const Text('?', style: TextStyle(fontSize: 14))
+          else
+            wonIcon(b.won),
+        ],
+      ),
+    );
+    final lines = [
+      for (final b in r.app) line('utayac', b),
+      for (final b in r.picks) line('you', b),
+      if (r.best != null) line('agent', r.best!),
+    ];
+    return [
+      if (r.fx.htH != null) Hint('Half-time ${r.fx.htH}–${r.fx.htA}'),
+      if (lines.isEmpty) const Hint('No bets on this match.') else ...lines,
+    ];
+  }
 }
