@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart' show ChangeNotifier;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
+import 'apifootball.dart';
 import 'cups.dart';
 import 'insight.dart';
 import 'markets.dart';
@@ -68,6 +69,7 @@ class AppState extends ChangeNotifier {
   // The history agent.
   String? agentReport;
   DateTime? agentTime;
+  String agentDay = ''; // day the agent last decided by itself
   int agentSeen = 0; // finished matches with bets when the report was made
   List<String> rules = []; // rules the agent found; given to every AI chat
   final List<ChatMsg> agentChat = [];
@@ -105,7 +107,14 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  @override
+  void notifyListeners() {
+    _dangerCache.clear();
+    super.notifyListeners();
+  }
+
   void changed() {
+    _dangerCache.clear();
     syncCombos();
     notifyListeners();
     save();
@@ -131,6 +140,8 @@ class AppState extends ChangeNotifier {
     'agentReport': agentReport,
     'agentTime': agentTime?.toIso8601String(),
     'agentSeen': agentSeen,
+    'agentDay': agentDay,
+    'targets': comboTargets,
     'rules': rules,
     'agentChat': agentChat.map((c) => c.toJson()).toList(),
     'ttried': tournamentsTried,
@@ -139,6 +150,7 @@ class AppState extends ChangeNotifier {
     'oldBase': oldBase?.toJson(),
     'oldNow': oldNow?.toJson(),
     'cupLive': cupLive.values.map((g) => g.toJson()).toList(),
+    'af': _afJson(),
   });
 
   /// Backup export without the keys.
@@ -147,7 +159,8 @@ class AppState extends ChangeNotifier {
     (j['settings'] as Map)
       ..remove('fk')
       ..remove('dk')
-      ..remove('ok');
+      ..remove('ok')
+      ..remove('ak');
     for (final k in ['statsCache', 'news', 'cat', 'teams']) {
       j.remove(k);
     }
@@ -159,11 +172,13 @@ class AppState extends ChangeNotifier {
     if (j['settings'] != null) {
       final keepF = settings.footballKey,
           keepD = settings.deepseekKey,
-          keepO = settings.oddsKey;
+          keepO = settings.oddsKey,
+          keepA = settings.afKey;
       settings = Settings.fromJson(j['settings']);
       if (settings.footballKey.isEmpty) settings.footballKey = keepF;
       if (settings.deepseekKey.isEmpty) settings.deepseekKey = keepD;
       if (settings.oddsKey.isEmpty) settings.oddsKey = keepO;
+      if (settings.afKey.isEmpty) settings.afKey = keepA;
     }
     for (final r in (j['records'] as List? ?? [])) {
       final m = MatchRecord.fromJson(r);
@@ -216,6 +231,11 @@ class AppState extends ChangeNotifier {
       agentReport = j['agentReport'];
       agentTime = t('agentTime');
       agentSeen = j['agentSeen'] ?? 0;
+      agentDay = j['agentDay'] ?? '';
+      comboTargets = {
+        for (final e in ((j['targets'] as Map?) ?? const {}).entries)
+          '${e.key}': (e.value as num).toDouble(),
+      };
       rules = List<String>.from(j['rules'] ?? []);
       agentChat
         ..clear()
@@ -230,6 +250,7 @@ class AppState extends ChangeNotifier {
     }
     if (j['oldBase'] != null) oldBase = OldStudy.fromJson(j['oldBase']);
     if (j['oldNow'] != null) oldNow = OldStudy.fromJson(j['oldNow']);
+    if (j['af'] is Map) _afFromJson(Map<String, dynamic>.from(j['af']));
     if (j['cupLive'] != null) {
       cupLive = {
         for (final x in j['cupLive'] as List)
@@ -349,7 +370,10 @@ class AppState extends ChangeNotifier {
       await refreshOdds();
       await _closingOdds();
       relearn();
+      agentDaily();
+      syncCombos();
       loadOld();
+      apiFootballDaily();
     } on ApiError catch (e) {
       error = e.message;
     } catch (e) {
@@ -485,7 +509,16 @@ class AppState extends ChangeNotifier {
   /// Mixes statistics and bookmaker odds, then chooses the app bets.
   void _compute(MatchRecord r) {
     if (r.fx.started) return;
-    final lhS = r.lhStats ?? r.lh, laS = r.laStats ?? r.la;
+    // Missing players lower the statistics part (the odds already know).
+    final st = secondTeam(r);
+    final lhS =
+        (r.lhStats ?? r.lh) *
+        missingFactor(r, true) *
+        (st == null ? 1 : (st.$1 ? 0.85 : 1.10));
+    final laS =
+        (r.laStats ?? r.la) *
+        missingFactor(r, false) *
+        (st == null ? 1 : (st.$1 ? 1.10 : 0.85));
     final prices = pricesOf(r);
     final fair = fairChances(prices);
     final fit = fitMarket(fair);
@@ -1430,53 +1463,152 @@ Use ONLY the history given. Never invent matches, results, news or numbers. Coun
 Be honest: with fewer than 30 bets, say clearly that the sample is small and patterns may be luck.
 "App" = the app's own bets. "User" = the user's picks. "Best decision" = the mix of both.''';
 
-  static final _ruleRe = RegExp(r'^\s*RULE\s*\|\s*(.+)$', multiLine: true);
-
-  /// The agent studies the whole history: report + rules for the next bets.
+  /// The agent studies the whole history alone, with math (free):
+  /// a report and rules for the next bets.
   Future<void> agentStudy() async {
-    if (agentBusy) return;
     final n = settledMatches.length;
     if (n == 0) return;
-    agentBusy = true;
-    changed();
-    try {
-      final txt = await DeepSeek(settings.deepseekKey).chat([
-        {'role': 'system', 'content': _agentSystem},
-        {
-          'role': 'user',
-          'content': '''
-Study this history and write a report with these 4 short parts:
-1. What works (bet types, odds, leagues or situations that win).
-2. What loses.
-3. Mistakes that repeat (for the app, and for the user).
-4. Who to trust more now: the app, the user, or the best decision.
-
-Then write 3 to 6 rules for the next bets. Each rule on its own line, exactly like this:
-RULE|<one short, clear rule that follows from the history>
-Only write a rule if the history supports it. If the history is too small, write fewer rules and make them careful.
-
-History:
-${historyText()}''',
-        },
-      ]);
-      rules = _ruleRe
-          .allMatches(txt)
-          .map((m) => m.group(1)!.trim())
-          .where((x) => x.isNotEmpty)
-          .take(6)
-          .toList();
-      agentReport = txt.replaceAll(_ruleRe, '').trim();
-      agentTime = DateTime.now();
-      agentSeen = n;
-    } on ApiError catch (e) {
-      agentChat.add(ChatMsg('ai', '⚠ ${e.message}', DateTime.now()));
-    } catch (e) {
-      agentChat.add(
-        ChatMsg('ai', '⚠ Something went wrong: $e', DateTime.now()),
-      );
+    final out = <String>[];
+    final rep = StringBuffer();
+    // Who wins most.
+    final s = scores();
+    rep.writeln('Who wins most:');
+    s.forEach((k, v) {
+      if (v.n > 0) {
+        rep.writeln('• $k: ${v.won}/${v.n} (${pct(v.won / v.n)})');
+      }
+    });
+    // Bet types: won against expected.
+    final n2 = <String, int>{}, w2 = <String, int>{}, e2 = <String, double>{};
+    for (final r in records.values) {
+      for (final b in [...r.app, ...r.picks, ?r.best]) {
+        if (b.won == null) continue;
+        final g = groupOf(b.marketId);
+        n2[g] = (n2[g] ?? 0) + 1;
+        w2[g] = (w2[g] ?? 0) + (b.won! ? 1 : 0);
+        e2[g] = (e2[g] ?? 0) + b.prob;
+      }
     }
-    agentBusy = false;
+    rep.writeln('\nBet types (won / expected):');
+    final gs = n2.keys.toList()
+      ..sort((a, b) => (w2[b]! / n2[b]!).compareTo(w2[a]! / n2[a]!));
+    for (final g in gs) {
+      final wr = w2[g]! / n2[g]!, ex = e2[g]! / n2[g]!;
+      rep.writeln(
+        '• $g: ${w2[g]}/${n2[g]} won (${pct(wr)}), expected ${pct(ex)}',
+      );
+      if (n2[g]! >= 15 && wr - ex >= 0.06) {
+        out.add(
+          '$g bets win more than our chances say (${pct(wr)} vs ${pct(ex)}): trust them more.',
+        );
+      }
+      if (n2[g]! >= 15 && ex - wr >= 0.06) {
+        out.add(
+          '$g bets win less than our chances say (${pct(wr)} vs ${pct(ex)}): choose them only with a clear edge.',
+        );
+      }
+    }
+    // Odds bands of our bets.
+    for (final b in ownBands()) {
+      if (b.n < 20) continue;
+      final wr = b.won / b.n, said = b.said / b.n;
+      if (wr - said >= 0.06) {
+        out.add(
+          'Odds ${b.label}: we win ${pct(wr)}, the bookmaker says ${pct(said)}. A good zone for us.',
+        );
+      } else if (said - wr >= 0.06) {
+        out.add(
+          'Odds ${b.label}: we win only ${pct(wr)}, the bookmaker says ${pct(said)}. Avoid this zone.',
+        );
+      }
+    }
+    // Dangerous games.
+    var dn = 0, dw = 0;
+    for (final r in settledMatches) {
+      if (danger(r).level == 0) continue;
+      for (final b in r.allBets) {
+        if (b.won == null || (b.odds ?? 1 / b.prob) > 1.5) continue;
+        dn++;
+        if (b.won!) dw++;
+      }
+    }
+    if (dn >= 10) {
+      rep.writeln(
+        '\nSmall odds in risky games: $dw/$dn won (${pct(dw / dn)}).',
+      );
+      if (dw / dn < 0.7) {
+        out.add(
+          'Small odds in risky games won only ${pct(dw / dn)}: skip them.',
+        );
+      }
+    }
+    if (n < 30) {
+      rep.writeln('\nOnly $n finished matches: patterns can still be luck.');
+    }
+    rules = out.take(6).toList();
+    agentReport = rep.toString().trim();
+    agentTime = DateTime.now();
+    agentSeen = n;
     changed();
+  }
+
+  /// A short lesson for each finished match with bets: free, from the facts.
+  void writeLessonsFree() {
+    for (final r in records.values) {
+      if (!r.fx.finished || r.lesson != null) continue;
+      final bets = [
+        for (final b in r.app) ('Utayac', b),
+        for (final b in r.picks) ('You', b),
+        if (r.best != null) ('Agent', r.best!),
+      ].where((x) => x.$2.won != null).toList();
+      if (bets.isEmpty) continue;
+      final goals = (r.fx.ftH ?? 0) + (r.fx.ftA ?? 0);
+      final exp = r.lh + r.la;
+      final won = bets.where((x) => x.$2.won!).map((x) => x.$1).toSet();
+      final lost = bets.where((x) => !x.$2.won!).map((x) => x.$1).toSet()
+        ..removeAll(won);
+      final parts = <String>[
+        if (won.isNotEmpty) '${won.join(', ')} won',
+        if (lost.isNotEmpty) '${lost.join(', ')} lost',
+      ];
+      String note;
+      if (goals >= exp + 1.5) {
+        note =
+            'More goals than expected ($goals vs ${exp.toStringAsFixed(1)}).';
+      } else if (goals <= exp - 1.5) {
+        note =
+            'Fewer goals than expected ($goals vs ${exp.toStringAsFixed(1)}).';
+      } else {
+        note = 'Goals as expected ($goals vs ${exp.toStringAsFixed(1)}).';
+      }
+      final big = bets.where((x) => !x.$2.won! && x.$2.prob >= 0.75).toList();
+      if (big.isNotEmpty) {
+        note +=
+            ' "${big.first.$2.label}" lost at ${pct(big.first.$2.prob)}: check what was at stake.';
+      }
+      final d = danger(r);
+      if (d.level > 0) note += ' The game was marked ${d.label}.';
+      r.lesson = '${parts.join('; ')}. $note';
+    }
+  }
+
+  /// Runs once a day by itself, after new results: lessons, study and
+  /// the agent's bets for today and tomorrow. Free.
+  void agentDaily() {
+    _dangerCache.clear();
+    writeLessonsFree();
+    final day = dayKey(0);
+    if (agentSeen < settledMatches.length || agentDay != day) {
+      if (settledMatches.isNotEmpty) agentStudy();
+    }
+    if (agentDay != day) {
+      agentDecideFree(0);
+      agentDecideFree(1);
+      agentDay = day;
+    } else {
+      agentDecideFree(0, keep: true);
+      agentDecideFree(1, keep: true);
+    }
   }
 
   /// Ask the agent a question about the history.
@@ -1526,6 +1658,305 @@ ${historyText()}''',
     return s.entries
         .map((e) => '${e.key} ${e.value.won}/${e.value.n}')
         .join(', ');
+  }
+
+  // ---------- API-Football ----------
+
+  /// What the key's plan gives: null = not tested, true = this season,
+  /// false = old seasons only.
+  bool? afSeasonOk;
+  String? afPlan, afInfo;
+  int? afUsed, afLimit;
+  DateTime? afTested, afDayTime;
+  bool afBusy = false;
+  List<String> afLog = [];
+  Map<int, List<AfMissing>> afMissing = {}; // our match id -> missing players
+  Map<int, int> afFixtureOf = {}; // our match id -> API-Football match id
+  Map<String, Map<int, (int, String, int)>> afScorers = {}; // comp -> scorers
+  Map<String, int> afScorersTime = {};
+  MissingStudy? missingStudy;
+
+  int get afLeft => (afLimit ?? 100) - (afUsed ?? 0);
+
+  /// The current season number, as API-Football writes it (2026 = 2026-27).
+  int get afSeason {
+    final n = DateTime.now();
+    return n.month >= 7 ? n.year : n.year - 1;
+  }
+
+  /// Tests the key: plan, requests, and whether this season is open.
+  Future<void> testApiFootball() async {
+    if (settings.afKey.isEmpty || afBusy) return;
+    afBusy = true;
+    final log = <String>[
+      'API-Football test ${DateTime.now().toString().substring(0, 16)}',
+    ];
+    afLog = log;
+    notifyListeners();
+    final api = ApiFootball(settings.afKey);
+    try {
+      final (plan, used, limit) = await api.status();
+      afPlan = plan;
+      afUsed = used;
+      afLimit = limit;
+      log.add('1. Key works. Plan: $plan. Requests today: $used of $limit.');
+      try {
+        final res = await api.get('/fixtures', {
+          'league': '39',
+          'season': '$afSeason',
+          'next': '1',
+        });
+        afUsed = afUsed! + 1;
+        afSeasonOk = true;
+        log.add(
+          '2. This season ($afSeason): open ✓ (${res.length} match found). Injuries, line-ups and top scorers will be used.',
+        );
+      } on ApiError catch (e) {
+        afUsed = afUsed! + 1;
+        afSeasonOk = false;
+        log.add('2. This season ($afSeason): closed ✗. ${e.message}');
+        log.add(
+          '   The app uses old seasons for the Odds Lab study of missing players. Today\'s injuries come from the news.',
+        );
+      }
+      afTested = DateTime.now();
+      afInfo = afSeasonOk!
+          ? 'Plan $plan: this season is open.'
+          : 'Plan $plan: old seasons only.';
+    } on ApiError catch (e) {
+      afInfo = e.message;
+      log.add('✗ ${e.message}');
+    } catch (e) {
+      afInfo = 'API-Football problem: $e';
+      log.add('✗ $e');
+    }
+    afBusy = false;
+    changed();
+    await apiFootballDaily();
+  }
+
+  /// Once a day: today's missing players (if the season is open) and, once,
+  /// the old-season study of missing players.
+  Future<void> apiFootballDaily({bool force = false}) async {
+    if (settings.afKey.isEmpty || afBusy) return;
+    if (afSeasonOk == null) {
+      await testApiFootball();
+      return;
+    }
+    afBusy = true;
+    final api = ApiFootball(settings.afKey);
+    try {
+      final now = DateTime.now();
+      // 1. The study of old seasons, once (about 3 requests per league).
+      if (missingStudy == null || missingStudy!.seasons == 0) {
+        await _missingStudy(api);
+      }
+      // 2. This season: injuries for today and tomorrow, every 3 hours.
+      if (afSeasonOk! &&
+          (force ||
+              afDayTime == null ||
+              now.difference(afDayTime!) > const Duration(hours: 3)) &&
+          afLeft > 10) {
+        await _todayMissing(api);
+        afDayTime = now;
+      }
+    } on ApiError catch (e) {
+      afInfo = e.message;
+      afLog.add('✗ ${e.message}');
+    } catch (e) {
+      afLog.add('✗ $e');
+    }
+    afBusy = false;
+    relearnMissing();
+    changed();
+  }
+
+  Future<void> _missingStudy(ApiFootball api) async {
+    final season = afSeasonOk == true ? afSeason - 1 : 2024;
+    final st = MissingStudy();
+    for (final c in ['PL', 'PD', 'SA', 'BL1', 'FL1', 'DED', 'PPL']) {
+      if (afLeft < 15) break;
+      final id = '${afLeagues[c]}';
+      try {
+        final fx = (await api.get('/fixtures', {
+          'league': id,
+          'season': '$season',
+        })).map(AfFixture.fromApi).whereType<AfFixture>().toList();
+        final inj = (await api.get('/injuries', {
+          'league': id,
+          'season': '$season',
+        })).map(AfMissing.fromApi).whereType<AfMissing>().toList();
+        final sc = parseScorers(
+          await api.get('/players/topscorers', {
+            'league': id,
+            'season': '$season',
+          }),
+        );
+        afUsed = (afUsed ?? 0) + 3;
+        st.addSeason(fx, inj, sc);
+        afLog.add(
+          'Study ${leagueCodes[c]} $season: ${fx.length} matches, ${inj.length} missing players, ${sc.length} top scorers.',
+        );
+      } on ApiError catch (e) {
+        afUsed = (afUsed ?? 0) + 1;
+        afLog.add('✗ Study ${leagueCodes[c]} $season: ${e.message}');
+      }
+    }
+    if (st.games > 0) missingStudy = st;
+  }
+
+  Future<void> _todayMissing(ApiFootball api) async {
+    final now = DateTime.now();
+    for (int d = 0; d <= 1; d++) {
+      final day = now.add(Duration(days: d));
+      final ds =
+          '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+      // Matches of the day: to find each of our matches in API-Football.
+      final fx = (await api.get('/fixtures', {
+        'date': ds,
+      })).map(AfFixture.fromApi).whereType<AfFixture>().toList();
+      final inj = (await api.get('/injuries', {
+        'date': ds,
+      })).map(AfMissing.fromApi).whereType<AfMissing>().toList();
+      afUsed = (afUsed ?? 0) + 2;
+      int found = 0;
+      for (final r in records.values) {
+        if (r.fx.started) continue;
+        AfFixture? best;
+        double bs = 1.0;
+        for (final f in fx) {
+          if (f.date.difference(r.fx.kickoff).inMinutes.abs() > 30) continue;
+          final s = nameSim(r.fx.home, f.home) + nameSim(r.fx.away, f.away);
+          if (s > bs) {
+            bs = s;
+            best = f;
+          }
+        }
+        if (best == null) continue;
+        afFixtureOf[r.fx.id] = best.id;
+        afMissing[r.fx.id] = inj.where((m) => m.fixture == best!.id).toList();
+        found++;
+      }
+      afLog.add(
+        'Missing players $ds: ${inj.length} in ${fx.length} matches; $found of our matches found.',
+      );
+    }
+    // Top scorers of the leagues with matches soon (once a week each).
+    final comps = {
+      for (final r in records.values)
+        if (!r.fx.started &&
+            r.fx.kickoff.difference(now.toUtc()) < const Duration(hours: 48))
+          r.fx.comp,
+    };
+    for (final c in comps) {
+      final t = afScorersTime[c];
+      if (t != null &&
+          now.difference(DateTime.fromMillisecondsSinceEpoch(t)) <
+              const Duration(days: 7)) {
+        continue;
+      }
+      if (afLeft < 10 || afLeagues[c] == null) continue;
+      afScorers[c] = parseScorers(
+        await api.get('/players/topscorers', {
+          'league': '${afLeagues[c]}',
+          'season': '$afSeason',
+        }),
+      );
+      afUsed = (afUsed ?? 0) + 1;
+      afScorersTime[c] = now.millisecondsSinceEpoch;
+    }
+  }
+
+  /// Share of a team's goals scored by its missing players, and their names.
+  (double, List<String>) missingShare(MatchRecord r, bool home) {
+    final list = afMissing[r.fx.id] ?? const <AfMissing>[];
+    if (list.isEmpty) return (0, const []);
+    final name = home ? r.fx.home : r.fx.away;
+    final other = home ? r.fx.away : r.fx.home;
+    final mine = list.where(
+      (m) => m.out && nameSim(name, m.teamName) > nameSim(other, m.teamName),
+    );
+    if (mine.isEmpty) return (0, const []);
+    final id = home ? r.fx.homeId : r.fx.awayId;
+    final l = league(leagueFor(id, r.fx.comp));
+    final t = l?.teams[id];
+    final teamGoals = t == null ? 0 : t.homeGF + t.awayGF;
+    final sc =
+        afScorers[r.fx.comp] ?? afScorers[leagueFor(id, r.fx.comp)] ?? {};
+    double share = 0;
+    final names = <String>[];
+    for (final m in mine) {
+      final s = sc[m.player];
+      final g = s?.$3 ?? 0;
+      if (teamGoals >= 5 && g > 0) share += g / teamGoals;
+      names.add('${m.name}${g > 0 ? ' ($g goals)' : ''} – ${m.reason}');
+    }
+    return (share.clamp(0, 0.7), names);
+  }
+
+  /// Attack multiplier for a team, from its missing players.
+  double missingFactor(MatchRecord r, bool home) {
+    final (share, _) = missingShare(r, home);
+    return (missingStudy ?? MissingStudy()).factorFor(share);
+  }
+
+  void relearnMissing() {
+    for (final r in records.values) {
+      if (!r.fx.started && afMissing.containsKey(r.fx.id)) _compute(r);
+    }
+  }
+
+  Map<String, dynamic> _afJson() => {
+    'ok': afSeasonOk,
+    'plan': afPlan,
+    'used': afUsed,
+    'limit': afLimit,
+    'tested': afTested?.toIso8601String(),
+    'day': afDayTime?.toIso8601String(),
+    'miss': afMissing.map(
+      (k, v) => MapEntry('$k', v.map((m) => m.toJson()).toList()),
+    ),
+    'fx': afFixtureOf.map((k, v) => MapEntry('$k', v)),
+    'sc': afScorers.map(
+      (c, m) =>
+          MapEntry(c, m.map((k, v) => MapEntry('$k', [v.$1, v.$2, v.$3]))),
+    ),
+    'sct': afScorersTime,
+    'study': missingStudy?.toJson(),
+  };
+
+  void _afFromJson(Map<String, dynamic> j) {
+    DateTime? t(String k) => j[k] == null ? null : DateTime.tryParse(j[k]);
+    afSeasonOk = j['ok'];
+    afPlan = j['plan'];
+    afUsed = j['used'];
+    afLimit = j['limit'];
+    afTested = t('tested');
+    afDayTime = t('day');
+    afMissing = (j['miss'] as Map? ?? {}).map(
+      (k, v) => MapEntry(
+        int.parse('$k'),
+        (v as List).map((x) => AfMissing.fromJson(x as List)).toList(),
+      ),
+    );
+    afFixtureOf = (j['fx'] as Map? ?? {}).map(
+      (k, v) => MapEntry(int.parse('$k'), v as int),
+    );
+    afScorers = (j['sc'] as Map? ?? {}).map(
+      (c, m) => MapEntry(
+        '$c',
+        (m as Map).map((k, v) {
+          final l = v as List;
+          return MapEntry(int.parse('$k'), (
+            l[0] as int,
+            '${l[1]}',
+            l[2] as int,
+          ));
+        }),
+      ),
+    );
+    afScorersTime = Map<String, int>.from(j['sct'] ?? {});
+    if (j['study'] != null) missingStudy = MissingStudy.fromJson(j['study']);
   }
 
   // ---------- Europa League and Conference League ----------
@@ -1885,15 +2316,163 @@ ${historyText()}''',
     );
   }
 
-  Danger danger(MatchRecord r) {
+  OldStudy? _osCache;
+  final Map<int, Danger> _dangerCache = {};
+
+  /// Flexible danger for a match: many signals, each with its source.
+  /// The weight of a signal comes from the data (old seasons) when there
+  /// is enough of it.
+  Danger danger(MatchRecord r) => _dangerCache[r.fx.id] ??= _danger(r);
+
+  Danger _danger(MatchRecord r) {
     final p = predictionFor(r);
-    return dangerOf(
-      r.fx.home,
-      r.fx.away,
-      stake(r, true),
-      stake(r, false),
-      p.home,
-      p.away,
+    final sh = stake(r, true), sa = stake(r, false);
+    final base = dangerOf(r.fx.home, r.fx.away, sh, sa, p.home, p.away);
+    final favHome = p.home >= p.away;
+    final favP = max(p.home, p.away);
+    final fav = favHome ? r.fx.home : r.fx.away;
+    final sig = <(String, String, double)>[]; // text, source, weight
+    if (base.level > 0) {
+      sig.add((base.text, 'table and calendar', base.level * 0.06));
+    }
+
+    if (favP >= 0.55) {
+      final tf = teamDetail(r, favHome), td = teamDetail(r, !favHome);
+      final gf = tf.games, gd = td.games;
+      final rest = gf.isEmpty
+          ? null
+          : r.fx.kickoff.difference(gf.last.date).inDays;
+      final prices = pricesOf(r);
+      final q = r.quotes[favHome ? '1' : '2'];
+      final teams = tf.teams ?? 20;
+      final fs = favFactors(
+        favRes: [for (final g in gf) g.res],
+        dogRes: [for (final g in gd) g.res],
+        restDays: rest,
+        safe: (favHome ? sh : sa).risky && !(favHome ? sh : sa).needs,
+        away: !favHome,
+        played: isCup(r.fx.comp) ? null : tf.n,
+        total: isCup(r.fx.comp) ? null : (teams - 1) * 2,
+        openOdds: q?.open,
+        closeOdds: q?.price,
+        dogNeeds: (favHome ? sa : sh).needs && (td.position ?? 0) >= teams - 3,
+        over25Odds: prices['O2.5'],
+        lastConceded: gf.isEmpty ? null : gf.last.ga,
+      );
+      final os = oldStudy;
+      for (final k in fs) {
+        final b = os?.fx[k];
+        final gap = factorGap(b);
+        if (gap == null || gap < 0.025) continue;
+        sig.add((
+          '$fav: ${riskFactors[k]!.toLowerCase()}. Favourites like this won ${pct(b!.winRate)}, the odds said ${pct(b.saidRate)}.',
+          'old seasons, ${b.n} games',
+          gap,
+        ));
+      }
+      final (share, names) = missingShare(r, favHome);
+      if (share >= 0.12) {
+        sig.add((
+          '$fav misses players who scored ${pct(share)} of its goals: ${names.take(2).join('; ')}.',
+          'API-Football',
+          share * 0.25,
+        ));
+      }
+      final qo = q?.open;
+      if (q != null && qo != null && q.price > qo + 0.06) {
+        sig.add((
+          'The odds on $fav went up from ${qo.toStringAsFixed(2)} to ${q.price.toStringAsFixed(2)}: money goes against it.',
+          'odds',
+          0.03,
+        ));
+      }
+    }
+    final st = secondTeam(r);
+    if (st != null && st.$1 == favHome) {
+      sig.add(('$fav may play a second team: "${st.$2}"', 'news', 0.05));
+    }
+    final (inj, _) = teamNews(r);
+    if (inj.isNotEmpty) {
+      sig.add(('Injury news: ${inj.first.title}', 'news', 0.02));
+    }
+    final w = sig.fold(0.0, (s, x) => s + x.$3);
+    var level = w >= 0.12 ? 2 : (w >= 0.05 ? 1 : 0);
+    level = max(level, base.level);
+    if (sig.isEmpty) return base;
+    return Danger(
+      level,
+      sig.map((x) => '${x.$1} (${x.$2})').join('\n'),
+      signals: [for (final x in sig) (x.$1, x.$2)],
+    );
+  }
+
+  static const _rotationWords = [
+    'rotat',
+    'rest players',
+    'rested',
+    'second string',
+    'weakened',
+    'reserves',
+    'youngsters',
+    'b team',
+    'changes',
+  ];
+
+  /// News that a team may play its second team: (home?, headline).
+  (bool, String)? secondTeam(MatchRecord r) {
+    for (final n in newsFor(news, r.fx.home, r.fx.away)) {
+      final t = '${n.title} ${n.desc}'.toLowerCase();
+      if (!_rotationWords.any(t.contains)) continue;
+      final h = nameSim(r.fx.home, n.title), a = nameSim(r.fx.away, n.title);
+      final sh = t.contains(shortName(r.fx.home).toLowerCase());
+      final sa = t.contains(shortName(r.fx.away).toLowerCase());
+      if (sh == sa && h == a) continue;
+      return (sh != sa ? sh : h > a, n.title);
+    }
+    return null;
+  }
+
+  /// Chances before and after: missing players and a second team.
+  /// Returns null when nothing is known for this match.
+  ({Prediction before, Prediction after, List<String> why})? missingEffect(
+    MatchRecord r,
+  ) {
+    final why = <String>[];
+    var lh = r.lhStats ?? r.lh, la = r.laStats ?? r.la;
+    final before = predict(r.fx.home, r.fx.away, lh, la);
+    for (final home in [true, false]) {
+      final (share, names) = missingShare(r, home);
+      if (share > 0) {
+        final f = missingFactor(r, home);
+        if (home) {
+          lh *= f;
+        } else {
+          la *= f;
+        }
+        why.add(
+          '${home ? r.fx.home : r.fx.away} misses ${names.length} player${names.length > 1 ? 's' : ''} (${pct(share)} of its goals): attack ×${f.toStringAsFixed(2)}.',
+        );
+      }
+    }
+    final st = secondTeam(r);
+    if (st != null) {
+      final (home, title) = st;
+      if (home) {
+        lh *= 0.85;
+        la *= 1.10;
+      } else {
+        la *= 0.85;
+        lh *= 1.10;
+      }
+      why.add(
+        '${home ? r.fx.home : r.fx.away} may play a second team ("$title"): attack ×0.85, goals against ×1.10.',
+      );
+    }
+    if (why.isEmpty) return null;
+    return (
+      before: before,
+      after: predict(r.fx.home, r.fx.away, lh, la),
+      why: why,
     );
   }
 
@@ -1954,53 +2533,161 @@ ${historyText()}''',
     why: why,
   );
 
+  // Combos on demand: the odds asked for, by player and day ("utayac|day").
+  Map<String, double> comboTargets = {};
+
   List<ComboLeg> _yourLegs(int offset) => [
     for (final r in matchesOn(offset))
       for (final b in r.picks) _leg(r, b),
   ];
 
+  /// A bet of a match as a leg: real odds when we have them.
+  ComboLeg _mkLeg(MatchRecord r, Market m, {String? why}) => ComboLeg(
+    r.fx.id,
+    m.id,
+    m.label,
+    '${r.fx.home} – ${r.fx.away}',
+    m.p,
+    odds: pricesOf(r)[m.id],
+    why: why,
+  );
+
+  /// The best chance for the odds asked for: one bet per match, any day
+  /// in the calendar from [offset], no dangerous game. A small search over
+  /// all matches (like a knapsack on the odds).
+  List<ComboLeg>? buildForOdds(
+    double target,
+    int offset, {
+    double minP = 0.5,
+    double loOdds = 1.15,
+    double hiOdds = 3.2,
+    bool needValue = false,
+    String Function(MatchRecord, Market)? why,
+  }) {
+    final lo = log(target * 0.9), hi = log(target * 1.12);
+    var states = <int, (double, double, List<(MatchRecord, Market)>)>{
+      0: (0, 0, const []),
+    };
+    for (final r in matchesOn(offset)) {
+      if (r.fx.started || danger(r).high) continue;
+      final prices = pricesOf(r);
+      final opts =
+          predictionFor(r).markets.where((m) {
+            if (!m.auto || m.p < minP) return false;
+            final o = prices[m.id] ?? m.fairOdds;
+            if (o < loOdds || o > hiOdds) return false;
+            if (needValue && (prices[m.id] == null || m.p * o <= 1.0)) {
+              return false;
+            }
+            return true;
+          }).toList()..sort((a, b) {
+            double cost(Market m) =>
+                -log(m.p) / log(prices[m.id] ?? m.fairOdds);
+            return cost(a).compareTo(cost(b));
+          });
+      final next = Map.of(states);
+      for (final st in states.values) {
+        for (final m in opts.take(5)) {
+          final o = prices[m.id] ?? m.fairOdds;
+          final lo2 = st.$2 + log(o);
+          if (lo2 > hi) continue;
+          final k = (lo2 / 0.03).round();
+          final lp = st.$1 + log(needValue ? m.p * o : m.p);
+          final cur = next[k];
+          if (cur == null || cur.$1 < lp) {
+            next[k] = (lp, lo2, [...st.$3, (r, m)]);
+          }
+        }
+      }
+      states = next;
+    }
+    final ok = states.values.where((s) => s.$2 >= lo).toList()
+      ..sort((a, b) => b.$1.compareTo(a.$1));
+    if (ok.isEmpty) return null;
+    return [
+      for (final (r, m) in ok.first.$3) _mkLeg(r, m, why: why?.call(r, m)),
+    ];
+  }
+
+  /// Utayac's combo: on demand for the odds you ask, else its 3 safest bets.
   List<ComboLeg> _utayacLegs(int offset) {
+    final t = comboTargets['utayac|${dayKey(offset)}'];
+    if (t != null) return buildForOdds(t, offset) ?? const [];
     final out = <ComboLeg>[];
     for (final r in matchesOn(offset)) {
       if (r.app.isEmpty || danger(r).high) continue;
-      // The odds zone that wins most (Odds Lab): 1.21 to 1.60.
-      final b = r.app.firstWhere((b) {
-        final o = b.odds ?? 1 / b.prob;
-        return o > 1.2 && o <= 1.6;
-      }, orElse: () => r.app.first);
-      out.add(_leg(r, b));
+      out.add(_leg(r, r.app.first));
     }
     out.sort((a, b) => b.prob.compareTo(a.prob));
     return out.take(3).toList();
   }
 
-  List<ComboLeg> _agentLegs(int offset, List<ComboLeg> yours) {
-    if (yours.isEmpty) return _utayacLegs(offset);
+  /// The agent's own combo: alone, from its own bets of 74% or more,
+  /// no dangerous game, 3 bets at most.
+  List<ComboLeg> _agentLegs(int offset) {
     final out = <ComboLeg>[];
-    for (final l in yours) {
-      final r = records[l.matchId]!;
-      final better = l.prob >= 0.72
-          ? null
-          : r.app.where((b) => b.prob > l.prob + 0.04).firstOrNull;
-      final leg = better == null
-          ? l
-          : _leg(
-              r,
-              better,
-              was: '${l.label} ${(l.odds ?? 1 / l.prob).toStringAsFixed(2)}',
-              why: groupOf(l.marketId) == 'Win'
-                  ? 'A win is risky here. This bet has a much better chance.'
-                  : ((l.odds ?? 0) > 1.8
-                        ? 'Odds above 1.80 lose too often in a combo.'
-                        : 'This bet on the same match is safer.'),
-            );
-      if (!out.any(
-        (x) => x.matchId == leg.matchId && x.marketId == leg.marketId,
-      )) {
-        out.add(leg);
-      }
+    for (final r in matchesOn(offset)) {
+      if (r.fx.started || danger(r).high) continue;
+      final prices = pricesOf(r);
+      final m =
+          predictionFor(r).markets.where((m) {
+            final o = prices[m.id] ?? m.fairOdds;
+            return m.auto && m.p >= 0.74 && o >= 1.18;
+          }).toList()..sort(
+            (a, b) =>
+                _agentScore(r, b, prices).compareTo(_agentScore(r, a, prices)),
+          );
+      if (m.isNotEmpty) out.add(_mkLeg(r, m.first));
     }
-    return out;
+    out.sort((a, b) => b.prob.compareTo(a.prob));
+    return out.take(3).toList();
+  }
+
+  /// High stake: riskier bets near 50% (odds 1.70-2.40) with an edge,
+  /// for the odds you ask. Needs real odds.
+  List<ComboLeg>? _highLegs(int offset) {
+    final t = comboTargets['high|${dayKey(offset)}'];
+    if (t == null) return null;
+    return buildForOdds(
+      t,
+      offset,
+      minP: 0.38,
+      loOdds: 1.7,
+      hiOdds: 2.4,
+      needValue: true,
+      why: (r, m) => _sourceOf(r, m),
+    );
+  }
+
+  /// Where a bet's idea comes from, for the High stake card.
+  String _sourceOf(MatchRecord r, Market m) {
+    final parts = <String>[
+      if (r.app.any((b) => b.marketId == m.id)) 'Utayac',
+      if (r.picks.any((b) => b.marketId == m.id)) 'your pick',
+      if (r.best?.marketId == m.id) 'agent',
+      if ((r.quotes[m.id]?.open ?? 0) > (r.quotes[m.id]?.price ?? 0))
+        'odds dropping',
+      if ((afMissing[r.fx.id] ?? const []).isNotEmpty) 'missing players',
+    ];
+    final p = pricesOf(r)[m.id];
+    return '${parts.isEmpty ? 'Agent: data' : parts.join(' + ')} · edge ${signedPct(m.p * (p ?? m.fairOdds) - 1)}';
+  }
+
+  /// Sets the odds you want for Utayac's or the High stake combo.
+  void setComboTarget(String who, int offset, double? odds) {
+    final k = '$who|${dayKey(offset)}';
+    if (odds == null) {
+      comboTargets.remove(k);
+    } else {
+      comboTargets[k] = odds;
+    }
+    // A new target rebuilds the combo, unless a match already started.
+    final c = comboFor(who, offset);
+    if (c != null &&
+        !c.legs.any((x) => records[x.matchId]?.fx.started ?? true)) {
+      combos.remove(c);
+    }
+    changed();
   }
 
   /// Keeps today's and tomorrow's combos up to date until the first match
@@ -2008,11 +2695,11 @@ ${historyText()}''',
   void syncCombos() {
     for (final d in [0, 1]) {
       final day = dayKey(d);
-      final yours = _yourLegs(d);
-      final legs = {
-        'you': yours,
+      final legs = <String, List<ComboLeg>>{
+        'you': _yourLegs(d),
         'utayac': _utayacLegs(d),
-        'agent': _agentLegs(d, yours),
+        'agent': _agentLegs(d),
+        'high': _highLegs(d) ?? const [],
       };
       legs.forEach((who, l) {
         final c = combos.where((c) => c.who == who && c.day == day).firstOrNull;
@@ -2031,6 +2718,54 @@ ${historyText()}''',
         }
       });
     }
+  }
+
+  /// The agent's mark for a combo (1-10) and why.
+  (int, String)? judgeCombo(Combo? c) {
+    final legs = c?.legs ?? const <ComboLeg>[];
+    if (legs.isEmpty) return null;
+    final p = legs.fold(1.0, (s, l) => s * l.prob);
+    final o = legs.fold(1.0, (s, l) => s * (l.odds ?? 1 / l.prob));
+    final ev = p * o - 1;
+    final noOdds = legs.where((l) => l.odds == null).length;
+    final risky = legs.where((l) {
+      final r = records[l.matchId];
+      return l.prob < 0.55 || (r != null && danger(r).high);
+    }).length;
+    var score = 5 + ev * 20 - risky * 1.5 + (p > 0.3 ? 1 : 0);
+    if (legs.length > 4) score -= 1;
+    final mark = score.round().clamp(1, 10);
+    final why = [
+      noOdds == legs.length
+          ? 'No real odds yet, so the value is unknown.'
+          : (ev >= 0
+                ? 'Good value: ${signedPct(ev)} for each euro.'
+                : 'Bad value: the price is ${(-ev * 100).round()}% too low for the chance.'),
+      risky == 0
+          ? 'No risky bet.'
+          : '$risky risky bet${risky > 1 ? 's' : ''} (under 55%, or a dangerous game).',
+      if (legs.length > 4) 'Too many bets: each one makes the combo harder.',
+    ].join(' ');
+    return (mark, why);
+  }
+
+  /// The agent's word on one bet: Good, Risky, Bad price or Trap.
+  (String, String) verdict(MatchRecord r, String marketId) {
+    final m = predictionFor(r).byId(marketId);
+    if (m == null) return ('?', '');
+    final o = pricesOf(r)[marketId];
+    final ev = o == null ? null : m.p * o - 1;
+    if (m.p < 0.55) return ('Risky', 'only ${pct(m.p)} chance');
+    if (ev != null && ev < -0.06) {
+      return ('Bad price', 'value ${signedPct(ev)}');
+    }
+    if (danger(r).high && (o ?? m.fairOdds) < 1.35) {
+      return ('Trap', 'small odds in a dangerous game');
+    }
+    return (
+      'Good',
+      '${pct(m.p)} chance${ev == null ? '' : ', value ${signedPct(ev)}'}',
+    );
   }
 
   Combo? comboFor(String who, int offset) =>
@@ -2054,152 +2789,129 @@ ${historyText()}''',
 
   bool agentDeciding = false;
   String? agentInfo;
-  static final _agentRe = RegExp(
-    r'^\s*AGENT\s*\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+)$',
-    multiLine: true,
-  );
 
-  /// The math choice: the best mix of chance and odds among Utayac's bets
-  /// and yours, careful with dangerous games.
-  Bet? _agentMath(MatchRecord r) {
-    final d = danger(r);
-    final c = <String, Bet>{
-      for (final b in [...r.app, ...r.picks]) b.marketId: b,
+  /// How each bet type did against what we expected: won minus expected,
+  /// per bet, from every settled bet (Utayac, you and the agent).
+  /// Only types with 15 bets or more count; the rest give 0.
+  Map<String, double> groupEdge() {
+    final n = <String, int>{}, gap = <String, double>{};
+    for (final r in records.values) {
+      for (final b in [...r.app, ...r.picks, ?r.best]) {
+        if (b.won == null) continue;
+        final g = groupOf(b.marketId);
+        n[g] = (n[g] ?? 0) + 1;
+        gap[g] = (gap[g] ?? 0) + (b.won! ? 1 : 0) - b.prob;
+      }
+    }
+    return {
+      for (final g in n.keys)
+        if (n[g]! >= 15) g: (gap[g]! / n[g]!).clamp(-0.08, 0.08),
     };
-    if (c.isEmpty) return null;
-    double score(Bet b) {
-      final o = b.odds ?? 1 / b.prob;
-      var s = b.prob * o - 1;
-      if (r.app.any((x) => x.marketId == b.marketId) &&
-          r.picks.any((x) => x.marketId == b.marketId)) {
-        s += 0.03;
-      }
-      if (d.high && groupOf(b.marketId) == 'Win') s -= 0.1;
-      if (b.prob < 0.55) s -= 0.2;
-      return s;
-    }
-
-    final list = c.values.toList()
-      ..sort((a, b) => score(b).compareTo(score(a)));
-    return list.first;
   }
 
-  /// The agent decides all of a day's matches: one AI call for the day.
-  Future<void> agentDecide(int offset) async {
-    if (agentDeciding) return;
-    final ms = matchesOn(offset).where((r) => !r.fx.started).toList();
-    if (ms.isEmpty) return;
-    agentDeciding = true;
-    agentInfo = null;
-    changed();
-    // 1. Math first, so there is always a decision.
-    for (final r in ms) {
-      final b = _agentMath(r);
-      if (b == null) continue;
-      r.best = Bet(
-        b.marketId,
-        b.label,
-        b.prob,
-        odds: b.odds,
-        statsP: b.statsP,
-        marketP: b.marketP,
-        openOdds: b.openOdds,
+  Map<String, double>? _edgeCache;
+
+  /// The agent's score for a bet: value first, chance next, what we
+  /// learned per bet type, careful with dangerous games.
+  double _agentScore(MatchRecord r, Market m, Map<String, double> prices) {
+    final real = prices[m.id];
+    final o = real ?? m.fairOdds;
+    var s = real == null ? -0.02 : m.p * real - 1;
+    s += (m.p - 0.6) * 0.5;
+    s += (_edgeCache ?? const {})[groupOf(m.id)] ?? 0;
+    final d = danger(r);
+    if (d.high && o < 1.4) s -= 0.12;
+    if (d.level == 1 && o < 1.3) s -= 0.04;
+    if (o < settings.lo - 0.001 || o > settings.hi + 0.3) s -= 0.05;
+    return s;
+  }
+
+  /// The agent's own bet for a match: any bet, chosen alone.
+  Market? agentPick(MatchRecord r) {
+    final prices = pricesOf(r);
+    final list =
+        predictionFor(r).markets.where((m) {
+          final o = prices[m.id] ?? m.fairOdds;
+          return m.auto && m.p >= 0.62 && o >= 1.15;
+        }).toList()..sort(
+          (a, b) =>
+              _agentScore(r, b, prices).compareTo(_agentScore(r, a, prices)),
+        );
+    return list.firstOrNull;
+  }
+
+  /// The agent's feeling, from the situation: no AI, so it is free.
+  (String, String) agentFeeling(MatchRecord r) {
+    final sh = stake(r, true), sa = stake(r, false), d = danger(r);
+    final p = predictionFor(r);
+    final favHome = p.home >= p.away;
+    final fav = favHome ? r.fx.home : r.fx.away;
+    if (d.high) return ('Trap game', d.text);
+    final (soonH, soonA) = (sh.risky && sh.needs, sa.risky && sa.needs);
+    if (soonH || soonA) {
+      return (
+        'Tired team',
+        '${soonH ? r.fx.home : r.fx.away} has a big game very soon and may rest players.',
       );
-      r.bestWhy =
-          'Numbers: ${pct(b.prob)} chance${b.odds == null ? '' : ', odds ${b.odds!.toStringAsFixed(2)}, value ${signedPct(b.prob * b.odds! - 1)}'}.';
-      r.feel = null;
     }
-    // 2. Then the AI: it may choose any bet, and adds its feeling.
-    if (settings.deepseekKey.isNotEmpty) {
-      try {
-        await _loadNewsIfOld();
-        final txt = await DeepSeek(settings.deepseekKey).chat([
-          {'role': 'system', 'content': _agentDayPrompt(ms)},
-          {
-            'role': 'user',
-            'content':
-                'Decide every match. One line per match, exactly:\n'
-                'AGENT|<match number>|<bet id from its list>|<feeling: Calm game, Hot game, Trap game, Revenge game, Tired team or Must-win game>|<one sentence for the feeling> REASON: <one or two sentences with the numbers that decide>',
-          },
-        ]);
-        for (final m in _agentRe.allMatches(txt)) {
-          final r = records[int.parse(m.group(1)!)];
-          if (r == null || r.fx.started) continue;
-          final mk = predictionFor(r).byId(m.group(2)!.trim());
-          if (mk == null) continue;
-          final prices = pricesOf(r);
-          final rest = m.group(4)!.trim();
-          final i = rest.indexOf('REASON:');
-          final feelText = (i < 0 ? rest : rest.substring(0, i)).trim();
-          final reason = i < 0 ? '' : rest.substring(i + 7).trim();
-          r.best = Bet(
-            mk.id,
-            mk.label,
-            mk.p,
-            odds: prices[mk.id],
-            openOdds: r.quotes[mk.id]?.open,
-          );
-          r.bestWhy =
-              'Numbers: ${pct(mk.p)} chance${prices[mk.id] == null ? '' : ', odds ${prices[mk.id]!.toStringAsFixed(2)}, value ${signedPct(mk.p * prices[mk.id]! - 1)}'}. $reason'
-                  .trim();
-          r.feel = '${m.group(3)!.trim()}|$feelText';
-        }
-      } on ApiError catch (e) {
-        agentInfo =
-            'The AI could not answer (${e.message}). The agent used the math only.';
-      } catch (e) {
-        agentInfo = 'The AI could not answer. The agent used the math only.';
-      }
-    } else {
-      agentInfo =
-          'No DeepSeek key: the agent used the math only, without feeling.';
+    if (sh.needs && sa.needs && (p.home - p.away).abs() < 0.15) {
+      return ('Hot game', 'Both teams need the points and are close: a fight.');
     }
-    agentDeciding = false;
-    changed();
+    if ((favHome ? sa : sh).needs && !(favHome ? sh : sa).needs) {
+      return (
+        'Must-win game',
+        '${favHome ? r.fx.away : r.fx.home} needs this game more than $fav.',
+      );
+    }
+    final miss = afMissing[r.fx.id] ?? const [];
+    if (miss.isNotEmpty) {
+      return (
+        'Missing players',
+        '${miss.length} player${miss.length > 1 ? 's' : ''} out: ${miss.take(3).map((x) => x.name).join(', ')}.',
+      );
+    }
+    return ('Calm game', 'Both teams have a normal reason to play.');
   }
 
-  String _agentDayPrompt(List<MatchRecord> ms) {
-    final b = StringBuffer('''
-You are the agent of a football betting app. You make your own decision for each match: one bet.
-You may choose ANY bet from the match's list, even one that neither Utayac nor the user chose.
-Decide with the numbers first (chance, odds, value = chance × odds − 1), then the situation: what is at stake, danger, form, news.
-Some games are played with feelings (derby, revenge, a team that does not need the game, a tired team). Give your feeling, but never let it beat clear numbers.
-Use ONLY the data below. Never invent injuries or news. The user aims to WIN bets, not to get big odds. Odds range ${settings.lo.toStringAsFixed(2)}–${settings.hi.toStringAsFixed(2)}.
-What we learned from past matches:
-${memory()}
-''');
-    for (final r in ms) {
-      final p = predictionFor(r);
+  /// The agent decides a day's matches alone, with math only (free).
+  void agentDecideFree(int offset, {bool keep = false}) {
+    _edgeCache = groupEdge();
+    for (final r in matchesOn(offset)) {
+      if (r.fx.started) continue;
+      if (keep && r.best != null) continue;
+      final m = agentPick(r);
+      if (m == null) {
+        r.best = null;
+        r.bestWhy = 'No bet: nothing is safe enough here.';
+        r.feel = null;
+        continue;
+      }
       final prices = pricesOf(r);
-      final sh = stake(r, true), sa = stake(r, false), d = danger(r);
-      final th = teamDetail(r, true), ta = teamDetail(r, false);
-      final (inj, _) = teamNews(r);
-      final list = p.markets
-          .where((m) {
-            if (!m.auto || m.p < 0.5) return false;
-            final o = prices[m.id] ?? m.fairOdds;
-            return o >= settings.lo - 0.001 && o <= settings.hi + 0.3;
-          })
-          .map(
-            (m) =>
-                '  ${m.id} = ${m.label}: chance ${pct(m.p)}, ${prices[m.id] == null ? 'fair odds ${m.fairOdds.toStringAsFixed(2)}' : 'odds ${prices[m.id]!.toStringAsFixed(2)}'}',
-          )
-          .join('\n');
-      b.writeln('''
-MATCH ${r.fx.id}: ${r.fx.home} vs ${r.fx.away} (${r.fx.compName})
-Chances: home ${pct(p.home)}, draw ${pct(p.draw)}, away ${pct(p.away)}. Expected goals ${r.lh.toStringAsFixed(2)}-${r.la.toStringAsFixed(2)}.
-${r.fx.home}: ${sh.label}. ${sh.why} Last games: ${th.form}.
-${r.fx.away}: ${sa.label}. ${sa.why} Last games: ${ta.form}.
-Danger ${d.label}: ${d.text}
-${cupLines(r)}
-Utayac bets: ${r.app.map((x) => '${x.marketId} (${x.label})').join(', ')}
-User bets: ${r.picks.isEmpty ? 'none' : r.picks.map((x) => '${x.marketId} (${x.label})').join(', ')}
-Injury news: ${inj.isEmpty ? 'none found' : inj.take(3).map((n) => n.title).join(' / ')}
-Notes: ${r.note.isEmpty ? '-' : r.note}
-Bets to choose from:
-$list''');
+      final o = prices[m.id];
+      r.best = Bet(m.id, m.label, m.p, odds: o, openOdds: r.quotes[m.id]?.open);
+      final edge = (_edgeCache ?? const {})[groupOf(m.id)];
+      final why = [
+        'Numbers: ${pct(m.p)} chance',
+        if (o != null)
+          'odds ${o.toStringAsFixed(2)}, value ${signedPct(m.p * o - 1)}',
+        if (o == null) 'no real odds yet',
+        if (edge != null && edge.abs() >= 0.02)
+          '${groupOf(m.id)} bets ${edge > 0 ? 'win more' : 'win less'} than expected for us (${signedPct(edge)})',
+        if (danger(r).level > 0) 'danger ${danger(r).label}',
+      ];
+      r.bestWhy = '${why.join(', ')}.';
+      final (f, t) = agentFeeling(r);
+      r.feel = '$f|$t';
     }
-    return b.toString();
+    _edgeCache = null;
+  }
+
+  /// The button: decide again now.
+  Future<void> agentDecide(int offset) async {
+    agentDecideFree(offset);
+    agentInfo = 'The agent decided with the numbers, the stakes, the danger and what it learned. Free, no AI cost.';
+    syncCombos();
+    changed();
   }
 
   // ---------- Odds Lab ----------
@@ -2223,6 +2935,7 @@ $list''');
   /// Old seasons and this season together.
   OldStudy? get oldStudy {
     if (oldBase == null && oldNow == null) return null;
+    if (_osCache != null) return _osCache;
     final o = OldStudy();
     for (final x in [oldBase, oldNow]) {
       if (x == null) continue;
@@ -2232,11 +2945,12 @@ $list''');
         o.bands[i].addJson(bl[i]);
       }
       (j['s'] as Map).forEach((k, v) => o.sit[k]?.addJson(v));
+      (j['x'] as Map).forEach((k, v) => o.fx[k]?.addJson(v));
       o.matches += x.matches;
       o.files += x.files;
     }
     o.at = oldNow?.at ?? oldBase?.at;
-    return o;
+    return _osCache = o;
   }
 
   /// Downloads old seasons once, and this season once a day, then studies
@@ -2244,7 +2958,8 @@ $list''');
   Future<void> loadOld({bool force = false}) async {
     if (oldLoading) return;
     final now = DateTime.now();
-    final needBase = oldBase == null || oldBase!.files == 0;
+    final needBase =
+        oldBase == null || oldBase!.files == 0 || oldBase!.fx['all']!.n == 0;
     final needNow =
         force ||
         oldNow == null ||
@@ -2281,6 +2996,7 @@ $list''');
         }
         o.at = now;
         if (o.files > 0) oldBase = o;
+        _osCache = null;
       }
       if (needNow) {
         final o = OldStudy();
@@ -2290,6 +3006,7 @@ $list''');
         }
         o.at = now;
         if (o.files > 0 || oldNow == null) oldNow = o;
+        _osCache = null;
       }
       final s = oldStudy;
       oldInfo = s == null || s.files == 0

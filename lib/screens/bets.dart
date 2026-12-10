@@ -21,7 +21,7 @@ class _BetsScreenState extends State<BetsScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: ListenableBuilder(
         listenable: app,
         builder: (context, _) {
@@ -35,6 +35,7 @@ class _BetsScreenState extends State<BetsScreen> {
                   Tab(text: 'Utayac'),
                   Tab(text: 'You'),
                   Tab(text: 'Combo'),
+                  Tab(text: 'High stake'),
                 ],
               ),
             ),
@@ -43,6 +44,7 @@ class _BetsScreenState extends State<BetsScreen> {
                 _page([..._dayChips(), ..._utayac(ms)]),
                 _page([..._dayChips(), ..._you(ms)]),
                 _page([..._dayChips(), ..._combos()]),
+                _page([..._dayChips(), ..._high()]),
               ],
             ),
           );
@@ -127,7 +129,7 @@ class _BetsScreenState extends State<BetsScreen> {
         SizedBox(width: 10),
         Expanded(
           child: Hint(
-            'All the bets Utayac thinks can happen, best chance first.',
+            'Only the bets Utayac thinks will win: 70% or more. Usually 1, sometimes 2, up to 4 when it is very clear. No bet when it is not sure.',
           ),
         ),
       ],
@@ -144,7 +146,7 @@ class _BetsScreenState extends State<BetsScreen> {
               if (r.app.isEmpty)
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
-                  child: Hint('No good bet in your odds range.'),
+                  child: Hint('No bet. Utayac is not sure about this match.'),
                 )
               else
                 for (final b in r.app) _betLine(b, hot),
@@ -361,9 +363,129 @@ class _BetsScreenState extends State<BetsScreen> {
 
   // ---------- Combos ----------
 
+  final _oddsIn = {
+    'utayac': TextEditingController(),
+    'high': TextEditingController(),
+  };
+
+  /// Choose the odds you want: chips, or type them, then Build.
+  Widget _target(String who, List<int> chips) {
+    final cur = app.comboTargets['$who|${app.dayKey(day)}'];
+    void build(double? v) {
+      if (v == null || v < 1.5) return;
+      app.setComboTarget(who, day, v);
+      FocusScope.of(context).unfocus();
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(top: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              who == 'high'
+                  ? 'Which odds do you want to play?'
+                  : 'Ask Utayac for a combo: which odds?',
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final c in chips)
+                  ChoiceChip(
+                    key: Key('target:$who:$c'),
+                    label: Text('$c'),
+                    selected: cur == c.toDouble(),
+                    onSelected: (_) => build(c.toDouble()),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: Key('target:$who:input'),
+                    controller: _oddsIn[who],
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: 'Other odds, e.g. 7.5',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: Key('target:$who:build'),
+                  onPressed: () => build(
+                    double.tryParse(
+                      _oddsIn[who]!.text.replaceAll(',', '.').trim(),
+                    ),
+                  ),
+                  child: const Text('Build'),
+                ),
+              ],
+            ),
+            if (cur != null)
+              Row(
+                children: [
+                  Expanded(
+                    child: Hint(
+                      'Asked: odds ${cur.toStringAsFixed(cur % 1 == 0 ? 0 : 2)}',
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => app.setComboTarget(who, day, null),
+                    child: const Text('Clear'),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _judgeCard(String whose, Combo? c) {
+    final j = app.judgeCombo(c);
+    if (j == null) return const SizedBox();
+    final (mark, why) = j;
+    final col = mark >= 7 ? pitch : (mark >= 5 ? Colors.orange : Colors.red);
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: ourPurple.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '$mark/10',
+            style: TextStyle(
+              color: col,
+              fontSize: 22,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Text('Agent on $whose: $why')),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _combos() => [
     const Hint(
-      'We aim to win, not for big odds. You make a combo, Utayac makes one, and the agent corrects yours.',
+      'We aim to win. Your combo stays as you make it. Utayac builds one for the odds you ask. The agent makes its own and gives a mark to the others.',
     ),
     _comboCard(
       'you',
@@ -371,19 +493,24 @@ class _BetsScreenState extends State<BetsScreen> {
       empty: 'You have no bets for this day. Choose them in the You tab, and they come here.',
       note: 'Tap ✕ to delete a bet you don\'t like.',
     ),
+    _judgeCard('your combo', app.comboFor('you', day)),
+    _target('utayac', const [3, 5, 10, 25, 50]),
     _comboCard(
       'utayac',
       app.comboFor('utayac', day),
-      empty: 'Utayac found no safe bets for this day yet.',
-      note: 'Utayac\'s own combo, built with the Odds Lab: bets from the odds zone that wins most (1.21–1.60), and no dangerous games.',
+      empty: app.comboTargets['utayac|${app.dayKey(day)}'] == null
+          ? 'Utayac found no safe bets for this day yet.'
+          : 'Utayac can\'t reach these odds with safe bets today. Try smaller odds.',
+      note: app.comboTargets['utayac|${app.dayKey(day)}'] == null
+          ? 'Without odds asked, Utayac gives its 3 safest bets.'
+          : 'Utayac took the bets with the best chance that reach your odds, and no dangerous games.',
     ),
+    _judgeCard('Utayac\'s combo', app.comboFor('utayac', day)),
     _comboCard(
       'agent',
       app.comboFor('agent', day),
-      empty: 'The agent needs your bets or Utayac\'s bets first.',
-      note: app.comboFor('you', day) == null
-          ? 'Without your bets, the agent starts from Utayac\'s combo.'
-          : 'The agent checks every bet of your combo. A crossed-out bet was replaced, with the reason.',
+      empty: 'The agent found no bet of 74% or more in a safe game today.',
+      note: 'The agent\'s own combo: only its bets of 74% or more, no dangerous games, 3 bets at most.',
     ),
     const SizedBox(height: 8),
     OutlinedButton.icon(
@@ -391,6 +518,27 @@ class _BetsScreenState extends State<BetsScreen> {
       icon: const Icon(Icons.percent),
       label: const Text('Compare the 3 combos in the Odds Lab'),
     ),
+  ];
+
+  List<Widget> _high() => [
+    const Hint(
+      'High stake: the agent mixes everything (Utayac, your picks, its own bets, the news and the odds) and takes riskier bets near 50% (odds 1.70–2.40), only where our data sees more than the bookmaker.',
+    ),
+    _target('high', const [5, 10, 20, 50, 100]),
+    _comboCard(
+      'high',
+      app.comboFor('high', day),
+      empty: app.comboTargets['high|${app.dayKey(day)}'] == null
+          ? 'Choose the odds you want to play.'
+          : 'No combo found: it needs real bookmaker odds with an edge. Try smaller odds, or update the odds.',
+      note: 'Under each bet: where the idea comes from and its edge.',
+    ),
+    if (app.comboFor('high', day) != null)
+      const InfoBox(
+        child: Text(
+          '⚠ High risk. Most combos like this lose. Stake 0.5% of your money at most.',
+        ),
+      ),
   ];
 
   Widget _comboCard(
@@ -428,7 +576,9 @@ class _BetsScreenState extends State<BetsScreen> {
                         ? 'Your combo'
                         : (who == 'agent'
                               ? 'Agent\'s combo ★'
-                              : 'Utayac\'s combo'),
+                              : (who == 'high'
+                                    ? 'High stake 🔥'
+                                    : 'Utayac\'s combo')),
                     style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w800,

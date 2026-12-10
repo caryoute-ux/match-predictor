@@ -124,10 +124,12 @@ class _AgentScreenState extends State<AgentScreen> {
           label: Text(
             app.agentDeciding
                 ? 'The agent is thinking…'
-                : 'Decide ${dayName(day).toLowerCase()}\'s matches',
+                : 'Decide ${dayName(day).toLowerCase()} again',
           ),
         ),
-        const Hint('One AI call for the whole day, to keep the cost low.'),
+        const Hint(
+          'Free: the agent decides by itself every day, with the numbers, the stakes, the danger and what it learned. Tap to decide again with the newest odds.',
+        ),
         if (app.agentInfo != null) InfoBox(child: Text(app.agentInfo!)),
         if (ms.isEmpty) const Hint('No matches on this day.'),
         for (final r in ms) _match(r),
@@ -215,6 +217,7 @@ class _AgentScreenState extends State<AgentScreen> {
                     ),
                 ],
               ),
+            ..._judge(r),
             if (r.best != null) ...[
               const SizedBox(height: 10),
               Container(
@@ -282,6 +285,69 @@ class _AgentScreenState extends State<AgentScreen> {
     );
   }
 
+  /// The agent's word on Utayac's bets and yours.
+  List<Widget> _judge(MatchRecord r) {
+    final items = [
+      for (final b in r.app) ('Utayac', b),
+      for (final b in r.picks) ('You', b),
+    ];
+    if (items.isEmpty) return const [];
+    Color col(String v) => switch (v) {
+      'Good' => pitch,
+      'Risky' => Colors.orange,
+      _ => Colors.red,
+    };
+    return [
+      const SizedBox(height: 8),
+      Text(
+        'The agent judges',
+        style: TextStyle(
+          color: Theme.of(context).hintColor,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      for (final (who, b) in items)
+        Builder(
+          builder: (_) {
+            final (v, why) = app.verdict(r, b.marketId);
+            return Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: col(v).withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      v,
+                      style: TextStyle(
+                        color: col(v),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '$who: ${b.label} · $why',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+    ];
+  }
+
   Widget _memory() {
     final settled = app.settledMatches;
     final bets = settled.fold<int>(
@@ -307,20 +373,16 @@ class _AgentScreenState extends State<AgentScreen> {
         ),
         const SizedBox(height: 8),
         FilledButton.icon(
-          onPressed:
-              app.agentBusy ||
-                  settled.isEmpty ||
-                  app.settings.deepseekKey.isEmpty
-              ? null
-              : app.agentStudy,
+          onPressed: settled.isEmpty ? null : app.agentStudy,
           icon: const Icon(Icons.psychology),
           label: Text(
-            app.agentBusy
-                ? 'Studying…'
-                : (app.agentNew > 0
-                      ? 'Study my history (${app.agentNew} new)'
-                      : 'Study my history'),
+            (app.agentNew > 0
+                ? 'Study my history (${app.agentNew} new)'
+                : 'Study my history'),
           ),
+        ),
+        const Hint(
+          'Free: the agent studies by itself once a day and after new results. The button studies again now.',
         ),
         if (settled.length < 30)
           const Hint(
@@ -329,7 +391,7 @@ class _AgentScreenState extends State<AgentScreen> {
         Heading('Rules it learned'),
         if (app.rules.isEmpty)
           const Hint(
-            'No rules yet. Tap "Study my history" when you have results.',
+            'No rules yet. A rule appears only when the results clearly show it (15 bets or more of a type).',
           )
         else
           for (final x in app.rules)
@@ -366,18 +428,6 @@ class _AgentScreenState extends State<AgentScreen> {
                 ],
               ),
             ),
-        if (app.settings.deepseekKey.isNotEmpty &&
-            app.records.values.any(
-              (r) => r.fx.finished && r.hasUserBet && r.lesson == null,
-            ))
-          OutlinedButton(
-            onPressed: app.reviewing ? null : app.reviewLessons,
-            child: Text(
-              app.reviewing
-                  ? 'Writing lessons…'
-                  : 'Write lessons for new results',
-            ),
-          ),
         Heading('What it reads before deciding'),
         for (final (t, d) in const [
           (

@@ -17,7 +17,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final fk = TextEditingController(text: app.settings.footballKey);
   late final dk = TextEditingController(text: app.settings.deepseekKey);
   late final ok = TextEditingController(text: app.settings.oddsKey);
-  late final bk = TextEditingController(text: app.settings.bookmaker);
+  late final ak = TextEditingController(text: app.settings.afKey);
+  late String bk = app.settings.bookmaker;
   late final lo = TextEditingController(
     text: app.settings.lo.toStringAsFixed(2),
   );
@@ -28,7 +29,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    for (final c in [fk, dk, ok, bk, lo, hi]) {
+    for (final c in [fk, dk, ok, ak, lo, hi]) {
       c.dispose();
     }
     super.dispose();
@@ -42,8 +43,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     app.settings.deepseekKey = dk.text.trim();
     final newOdds = ok.text.trim() != app.settings.oddsKey;
     app.settings.oddsKey = ok.text.trim();
-    final b = bk.text.trim().toLowerCase();
-    if (b.isNotEmpty && b != app.settings.bookmaker) {
+    final newAf = ak.text.trim() != app.settings.afKey;
+    app.settings.afKey = ak.text.trim();
+    if (newAf) app.afSeasonOk = null;
+    final b = bk;
+    if (b != app.settings.bookmaker) {
       app.settings.bookmaker = b;
       for (final r in app.records.values) {
         if (!r.fx.started) r.quotes.clear();
@@ -55,6 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     FocusScope.of(context).unfocus();
     _msg('Keys saved on this phone.');
     app.refresh(force: true);
+    if (newAf && app.settings.afKey.isNotEmpty) app.testApiFootball();
   }
 
   void _saveRange() {
@@ -101,6 +106,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {
       _msg('The copied text is not a backup from this app.');
     }
+  }
+
+  Widget _afBox(TextStyle hint) {
+    final s = app.settings;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'API-Football',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          s.afKey.isEmpty
+              ? 'No key yet. With it: missing players, top scorers and the old-season study in the Odds Lab.'
+              : '${app.afInfo ?? 'Not tested yet.'}${app.afLimit == null ? '' : ' ${app.afLeft} of ${app.afLimit} requests left today.'}',
+        ),
+        if (app.afLog.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            key: const Key('af:log'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.05),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: SelectableText(
+              app.afLog.join('\n'),
+              style: const TextStyle(fontSize: 12.5, height: 1.35),
+            ),
+          ),
+        ],
+        const SizedBox(height: 6),
+        Text(
+          'The free plan has 100 requests a day. The app uses about 5 a day, and about 21 once for the study.',
+          style: hint,
+        ),
+        const SizedBox(height: 6),
+        OutlinedButton.icon(
+          onPressed: s.afKey.isEmpty || app.afBusy
+              ? null
+              : () => app.testApiFootball(),
+          icon: app.afBusy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.science_outlined),
+          label: const Text('Test the key'),
+        ),
+      ],
+    );
   }
 
   Widget _oddsBox(TextStyle hint) {
@@ -233,12 +292,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             child: const Text('Get a free odds key'),
           ),
+          DropdownButtonFormField<String>(
+            key: const Key('bookmaker'),
+            initialValue: bookmakers.contains(bk) ? bk : '1xbet',
+            decoration: const InputDecoration(labelText: 'Bookmaker'),
+            items: [
+              for (final b in bookmakers)
+                DropdownMenuItem(value: b, child: Text(b)),
+            ],
+            onChanged: (v) => setState(() => bk = v ?? '1xbet'),
+          ),
+          const SizedBox(height: 8),
           TextField(
-            controller: bk,
+            controller: ak,
+            obscureText: !show,
             autocorrect: false,
             decoration: const InputDecoration(
-              labelText: 'Bookmaker',
-              helperText: 'As the odds service writes it. Default: 1xbet',
+              labelText: 'API-Football key (api-football.com)',
             ),
           ),
           Row(
@@ -262,6 +332,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListenableBuilder(
             listenable: app,
             builder: (context, _) => _oddsBox(hint),
+          ),
+          const SizedBox(height: 24),
+          ListenableBuilder(
+            listenable: app,
+            builder: (context, _) => _afBox(hint),
           ),
           const SizedBox(height: 24),
           const Text(
@@ -355,7 +430,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 24),
           Text(
-            'Match data: football-data.org. News: BBC Sport, ESPN, Sky Sports, The Guardian. AI: DeepSeek.',
+            'Match data: football-data.org and API-Football. Cups: ESPN. Odds: OddsPapi. News: BBC Sport, ESPN, Sky Sports, The Guardian. Chat: DeepSeek (only Utayac). The agent is free: it uses math only.',
             style: hint,
           ),
         ],

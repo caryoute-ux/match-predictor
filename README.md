@@ -40,7 +40,8 @@ Keys stay only on your phone.
 - `lib/model.dart`: odds fit, bet choice, best decision, learning
 - `lib/api.dart`: football data, news feeds, DeepSeek, expected goals
 - `lib/store.dart`: app state, saving, results, AI prompts, history
-- `lib/screens/`: Matches (calendar), team page, Bets (Utayac / You / Combo), Agent, Utayac chat, Odds Lab, Settings
+- `lib/screens/`: Matches (calendar), team page, Bets (Utayac / You / Combo / High stake), Agent (free, math only), Utayac chat, Odds Lab, Settings
+- `lib/apifootball.dart`: API-Football key test, injuries, top scorers and the missing-players study
 - `lib/insight.dart`: team details, table, what is at stake, danger, old seasons study (football-data.co.uk), combo math
 - `lib/cups.dart`: Europa League and Conference League from ESPN's free scoreboard (no key); old seasons in `assets/cups.json`
 - `test/markets_test.dart`: tests for the chances and the bet checks

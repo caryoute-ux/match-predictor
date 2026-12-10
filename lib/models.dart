@@ -386,6 +386,7 @@ class Settings {
   String footballKey;
   String deepseekKey;
   String oddsKey;
+  String afKey; // API-Football
   String bookmaker;
   double lo, hi;
   Map<String, bool> leagues;
@@ -393,6 +394,7 @@ class Settings {
     this.footballKey = '',
     this.deepseekKey = '',
     this.oddsKey = '',
+    this.afKey = '',
     this.bookmaker = '1xbet',
     this.lo = 1.2,
     this.hi = 2.2,
@@ -403,6 +405,7 @@ class Settings {
     'fk': footballKey,
     'dk': deepseekKey,
     'ok': oddsKey,
+    'ak': afKey,
     'bk': bookmaker,
     'lo': lo,
     'hi': hi,
@@ -412,7 +415,8 @@ class Settings {
     footballKey: j['fk'] ?? '',
     deepseekKey: j['dk'] ?? '',
     oddsKey: j['ok'] ?? '',
-    bookmaker: j['bk'] ?? '1xbet',
+    afKey: j['ak'] ?? '',
+    bookmaker: bookmakers.contains(j['bk']) ? j['bk'] : '1xbet',
     lo: _d(j['lo']) ?? 1.2,
     hi: _d(j['hi']) ?? 2.2,
     leagues: {
@@ -436,6 +440,16 @@ const leagueCodes = {
   'DED': 'Eredivisie',
   'PPL': 'Primeira Liga',
 };
+
+/// Bookmakers the odds service knows (its own names).
+const bookmakers = [
+  '1xbet',
+  'bet365',
+  'pinnacle',
+  'williamhill',
+  'paddypower',
+  'ladbrokes',
+];
 
 /// OddsPapi league ids (same numbers as Sofascore / Betradar).
 const oddsTournaments = {

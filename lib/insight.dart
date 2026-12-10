@@ -298,7 +298,8 @@ Stake stakeOf(
 class Danger {
   final int level; // 0 low, 1 medium, 2 high
   final String text;
-  const Danger(this.level, this.text);
+  final List<(String, String)> signals; // text, source
+  const Danger(this.level, this.text, {this.signals = const []});
   bool get high => level >= 2;
   String get label => ['low', 'MEDIUM', 'HIGH'][level];
 }
@@ -397,15 +398,88 @@ const situations = [
   'Did not need the game (late season, safe)',
 ];
 
+// ---------- Flexible risk factors for favourites ----------
+
+/// Every reason the lab checks for a favourite at small odds. The lab
+/// measures each one in old seasons and our own bets, and keeps only
+/// those the data supports.
+const riskFactors = {
+  'streak': 'On a win streak of 5 or more',
+  'lostLast': 'Lost its last game',
+  'busy': 'Busy week (3 days or less of rest)',
+  'title': 'Title nearly won',
+  'safe': 'Nothing to play for (late season)',
+  'away': 'Plays away',
+  'late': 'Last 8 games of the season',
+  'early': 'First 5 games of the season',
+  'drift': 'Its odds went up before kick-off',
+  'dogForm': 'The other team is unbeaten in 3',
+  'dogNeeds': 'The other team fights against relegation',
+  'goals': 'A high-scoring game expected',
+  'conceded': 'Conceded 2+ in its last game',
+};
+
+/// Which factors are true for a favourite.
+Set<String> favFactors({
+  required List<String> favRes, // oldest first: W/D/L
+  required List<String> dogRes,
+  int? restDays,
+  bool titleNearlyWon = false,
+  bool safe = false,
+  bool away = false,
+  int? played,
+  int? total,
+  double? openOdds,
+  double? closeOdds,
+  bool dogNeeds = false,
+  double? over25Odds,
+  int? lastConceded,
+}) {
+  final f = <String>{};
+  if (favRes.length >= 5 &&
+      favRes.skip(favRes.length - 5).every((x) => x == 'W')) {
+    f.add('streak');
+  }
+  if (favRes.isNotEmpty && favRes.last == 'L') f.add('lostLast');
+  if (restDays != null && restDays <= 3) f.add('busy');
+  if (titleNearlyWon) f.add('title');
+  if (safe) f.add('safe');
+  if (away) f.add('away');
+  if (played != null && total != null && total - played <= 8) f.add('late');
+  if (played != null && played < 5) f.add('early');
+  if (openOdds != null && closeOdds != null && closeOdds > openOdds + 0.04) {
+    f.add('drift');
+  }
+  if (dogRes.length >= 3 &&
+      dogRes.skip(dogRes.length - 3).every((x) => x != 'L')) {
+    f.add('dogForm');
+  }
+  if (dogNeeds) f.add('dogNeeds');
+  if (over25Odds != null && over25Odds < 1.6) f.add('goals');
+  if (lastConceded != null && lastConceded >= 2) f.add('conceded');
+  return f;
+}
+
+/// How much a factor lowers a favourite's chance: the odds said minus
+/// what really happened. Null when there are fewer than 40 games.
+double? factorGap(Band? b) =>
+    b == null || b.n < 40 ? null : b.saidRate - b.winRate;
+
 class OldStudy {
   final List<Band> bands = newBands();
   final Map<String, Band> sit = {for (final s in situations) s: Band(s, 0, 0)};
+  // Flexible factors: favourites at 1.50 or less, by factor (a game can
+  // have several). 'all' = every such favourite.
+  final Map<String, Band> fx = {
+    for (final k in [...riskFactors.keys, 'all']) k: Band(k, 0, 0),
+  };
   int matches = 0, files = 0;
   DateTime? at;
 
   Map<String, dynamic> toJson() => {
     'b': bands.map((b) => b.toJson()).toList(),
     's': sit.map((k, v) => MapEntry(k, v.toJson())),
+    'x': fx.map((k, v) => MapEntry(k, v.toJson())),
     'm': matches,
     'f': files,
     'at': at?.toIso8601String(),
@@ -418,6 +492,7 @@ class OldStudy {
       o.bands[i].addJson(b[i]);
     }
     (j['s'] as Map? ?? {}).forEach((k, v) => o.sit[k]?.addJson(v));
+    (j['x'] as Map? ?? {}).forEach((k, v) => o.fx[k]?.addJson(v));
     o.matches = j['m'] ?? 0;
     o.files = j['f'] ?? 0;
     o.at = j['at'] == null ? null : DateTime.tryParse(j['at']);
@@ -453,6 +528,8 @@ class OldStudy {
         oD = cols(['1XBD', 'AvgD', 'B365D']),
         oA = cols(['1XBA', 'AvgA', 'B365A']),
         oO = cols(['Avg>2.5', 'B365>2.5']),
+        cH2 = cols(['AvgCH', 'B365CH', 'PSCH']),
+        cA2 = cols(['AvgCA', 'B365CA', 'PSCA']),
         oU = cols(['Avg<2.5', 'B365<2.5']);
     if ([cDate, cH, cA, cFH, cFA].contains(-1) || oH.isEmpty || oA.isEmpty) {
       return;
@@ -468,6 +545,7 @@ class OldStudy {
     final pts = <String, int>{}, played = <String, int>{};
     final res = <String, List<String>>{};
     final last = <String, DateTime>{};
+    final lastGa = <String, int>{};
     files++;
 
     DateTime? date(String s) {
@@ -544,7 +622,47 @@ class OldStudy {
         if (won) b.won++;
       }
 
+      // Flexible factors: favourite at 1.50 or less.
+      if (oh != null && oa != null && min(oh, oa) <= 1.50) {
+        final favHome = oh <= oa;
+        final fav = favHome ? h : a, dog = favHome ? a : h;
+        final o = favHome ? oh : oa;
+        final oc = num(r, favHome ? cH2 : cA2);
+        final won = favHome ? fh > fa : fa > fh;
+        final sorted = pts.values.toList()..sort((x, y) => y.compareTo(x));
+        int ptsAt(int i) => i < sorted.length ? sorted[i] : 0;
+        final p = pts[fav] ?? 0, pd = pts[dog] ?? 0;
+        final left = total - (played[fav] ?? 0);
+        final pos = sorted.indexOf(p) + 1;
+        final dogPos = sorted.indexOf(pd) + 1;
+        final fs = favFactors(
+          favRes: res[fav] ?? const [],
+          dogRes: res[dog] ?? const [],
+          restDays: last[fav] == null ? null : d.difference(last[fav]!).inDays,
+          titleNearlyWon: pos == 1 && p - ptsAt(1) > 3 * max(1, left - 2),
+          safe:
+              left <= 8 &&
+              ptsAt(3) - p > 3 * left &&
+              p - ptsAt(nTeams - 3) > 3 * left,
+          away: !favHome,
+          played: played[fav] ?? 0,
+          total: total,
+          openOdds: o,
+          closeOdds: oc,
+          dogNeeds: (played[dog] ?? 0) >= 10 && dogPos >= nTeams - 3,
+          over25Odds: oo,
+          lastConceded: lastGa[fav],
+        );
+        for (final k in [...fs, 'all']) {
+          final b = fx[k]!;
+          b.n++;
+          b.said += 1 / (oc ?? o);
+          if (won) b.won++;
+        }
+      }
+
       void upd(String t, int f, int g) {
+        lastGa[t] = g;
         pts[t] = (pts[t] ?? 0) + (f > g ? 3 : (f == g ? 1 : 0));
         played[t] = (played[t] ?? 0) + 1;
         (res[t] ??= []).add(f > g ? 'W' : (f == g ? 'D' : 'L'));

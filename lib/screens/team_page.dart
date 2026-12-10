@@ -317,15 +317,123 @@ class TeamPage extends StatelessWidget {
 
   List<Widget> _games(BuildContext context, TeamDetail t) {
     if (t.games.isEmpty) return [const Hint('No games loaded yet.')];
+    final hint = TextStyle(color: Theme.of(context).hintColor, fontSize: 12);
+    Color col(int f, int a) =>
+        f > a ? pitch : (f == a ? Colors.grey : Colors.red);
+    Widget cell(int? f, int? a) => f == null || a == null
+        ? const Text('–', textAlign: TextAlign.center)
+        : Container(
+            margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            decoration: BoxDecoration(
+              color: col(f, a).withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              '$f–$a',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: col(f, a), fontWeight: FontWeight.w800),
+            ),
+          );
+    final g6 = t.last6.toList();
+    // Summary per period: goals for, against, won.
+    (double, double, int, int) sum(
+      int? Function(TeamGame) f,
+      int? Function(TeamGame) a,
+    ) {
+      var n = 0, w = 0;
+      var gf = 0.0, ga = 0.0;
+      for (final g in g6) {
+        final x = f(g), y = a(g);
+        if (x == null || y == null) continue;
+        n++;
+        gf += x;
+        ga += y;
+        if (x > y) w++;
+      }
+      return (n == 0 ? 0 : gf / n, n == 0 ? 0 : ga / n, w, n);
+    }
+
+    final full = sum((g) => g.gf, (g) => g.ga);
+    final h1 = sum((g) => g.hgf, (g) => g.hga);
+    final h2 = sum(
+      (g) => g.hgf == null ? null : g.gf - g.hgf!,
+      (g) => g.hga == null ? null : g.ga - g.hga!,
+    );
+    String f1(double v) => v.toStringAsFixed(1);
     return [
-      for (final g in t.last6)
-        _gameRow(
-          context,
-          g.res,
-          '${g.home ? 'Home' : 'Away'} v ${app.clubName(g.oppId)}',
-          '${g.gf}–${g.ga}',
-          g.hgf == null ? null : 'half-time ${g.hgf}–${g.hga}',
-        ),
+      Table(
+        columnWidths: const {
+          0: FlexColumnWidth(3),
+          1: FixedColumnWidth(54),
+          2: FixedColumnWidth(54),
+          3: FixedColumnWidth(54),
+        },
+        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+        children: [
+          TableRow(
+            children: [
+              Text('Game', style: hint),
+              Text('Full', style: hint, textAlign: TextAlign.center),
+              Text('1st half', style: hint, textAlign: TextAlign.center),
+              Text('2nd half', style: hint, textAlign: TextAlign.center),
+            ],
+          ),
+          for (final g in g6)
+            TableRow(
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: Theme.of(context).dividerColor),
+                ),
+              ),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text(
+                    '${g.home ? 'H' : 'A'} v ${app.clubName(g.oppId)}',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+                cell(g.gf, g.ga),
+                cell(g.hgf, g.hga),
+                cell(
+                  g.hgf == null ? null : g.gf - g.hgf!,
+                  g.hga == null ? null : g.ga - g.hga!,
+                ),
+              ],
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Table(
+        columnWidths: const {0: FlexColumnWidth(3)},
+        children: [
+          TableRow(
+            children: [
+              Text('Last 6', style: hint),
+              Text('Scored', style: hint),
+              Text('Against', style: hint),
+              Text('Won', style: hint),
+            ],
+          ),
+          for (final (l, x) in [
+            ('Full game', full),
+            ('1st half', h1),
+            ('2nd half', h2),
+          ])
+            TableRow(
+              children: [
+                Text(l, style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text(f1(x.$1)),
+                Text(f1(x.$2)),
+                Text('${x.$3}/${x.$4}'),
+              ],
+            ),
+        ],
+      ),
+      const Hint(
+        'Scored and against are per game. "Won" counts the games (or halves) won.',
+      ),
     ];
   }
 

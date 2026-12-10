@@ -200,6 +200,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(app.comboFor('you', 0)!.legs.length, 3);
 
+      // Utayac builds a combo for the odds asked.
+      final chip = find.byKey(const Key('target:utayac:3'));
+      await tester.ensureVisible(chip);
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      final uc = app.comboFor('utayac', 0);
+      if (uc != null) {
+        final o = uc.legs.fold(1.0, (s, l) => s * (l.odds ?? 1 / l.prob));
+        expect(o, inInclusiveRange(2.7, 3.36));
+      }
+      expect(app.judgeCombo(app.comboFor('you', 0)), isNotNull);
+
+      // High stake tab opens and takes the odds asked.
+      await tester.tap(find.text('High stake'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('target:high:5')));
+      await tester.pumpAndSettle();
+      expect(app.comboTargets['high|${app.dayKey(0)}'], 5);
+
       // The agent decides (math only without a DeepSeek key).
       await nav('Agent');
       await tester.tap(find.byKey(const Key('agent:decide')));
@@ -214,6 +234,20 @@ void main() {
       await nav('Odds Lab');
       expect(find.text('Combo challenge'), findsOneWidget);
       expect(find.textContaining('Step by step'), findsWidgets);
+      for (final t in [
+        'Our bets: what wins, what loses',
+        'Risk: why small odds lose',
+        'Missing players and second team',
+        'The agent\'s rule',
+      ]) {
+        await tester.dragUntilVisible(
+          find.text(t),
+          find.byKey(const Key('lab:list')),
+          const Offset(0, -300),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(t), findsOneWidget);
+      }
     }
     expect(tester.takeException(), isNull);
   });

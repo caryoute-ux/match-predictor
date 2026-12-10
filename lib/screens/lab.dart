@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../apifootball.dart';
 import '../insight.dart';
 import '../main.dart';
 import '../markets.dart';
@@ -40,6 +41,7 @@ class _LabScreenState extends State<LabScreen> {
             ],
           ),
           body: ListView(
+            key: const Key('lab:list'),
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             children: [
               Hint(
@@ -69,15 +71,17 @@ class _LabScreenState extends State<LabScreen> {
                 'The chance of each combo, by pure math, step by step. The best chance wins the challenge.',
               ),
               ..._challenge(old),
+              Heading('Our bets: what wins, what loses'),
+              ..._byType(),
               Heading('Which odds win most?'),
-              Row(
+              Wrap(
+                spacing: 8,
                 children: [
                   ChoiceChip(
                     label: const Text('Old seasons'),
                     selected: !own,
                     onSelected: (_) => setState(() => own = false),
                   ),
-                  const SizedBox(width: 8),
                   ChoiceChip(
                     label: const Text('Our bets'),
                     selected: own,
@@ -91,15 +95,28 @@ class _LabScreenState extends State<LabScreen> {
               ),
               ..._bestZone(own ? app.ownBands() : (old?.bands ?? newBands())),
               Heading('Risk: why small odds lose'),
+              ..._whyLose(old),
+              Heading('Missing players and second team'),
               const Hint(
-                'Favourites at odds 1.40 or less in old seasons. How often they won, by situation:',
+                'When a key player is out or the coach rests players, the expected goals change, and every chance moves with them.',
               ),
-              ..._situations(old),
+              ..._missing(),
               Heading('European cups'),
               const Hint(
                 'How Europa League and Conference League games ended, from 2023 to today. These old games have no odds, so they are not in the odds graph.',
               ),
               ..._cups(),
+              Heading('The agent\'s rule'),
+              const InfoBox(
+                color: ourPurple,
+                child: Text(
+                  '1. Bet only with value: our chance × odds − 1 above 0.\n'
+                  '2. Stake: a quarter of Kelly, 5% of your money at most.\n'
+                  '3. No small odds in a HIGH-risk game.\n'
+                  '4. Combos: 3 bets at most, each 74% or more.\n'
+                  '5. Trust each bet type as much as its results show.',
+                ),
+              ),
               Heading('The laws we use'),
               for (final (t, d) in const [
                 ('Chance from odds', 'chance = 1 ÷ odds. Odds 1.60 → 62.5%.'),
@@ -144,6 +161,214 @@ class _LabScreenState extends State<LabScreen> {
     );
   }
 
+  /// Our bets: win % by bet type, for Utayac, you and the agent.
+  List<Widget> _byType() {
+    final n = <String, List<int>>{}, w = <String, List<int>>{};
+    for (final r in app.records.values) {
+      final sets = [
+        r.app,
+        r.picks,
+        [?r.best],
+      ];
+      for (int i = 0; i < 3; i++) {
+        for (final b in sets[i]) {
+          if (b.won == null) continue;
+          final g = groupOf(b.marketId);
+          (n[g] ??= [0, 0, 0])[i]++;
+          if (b.won!) (w[g] ??= [0, 0, 0])[i]++;
+          w[g] ??= [0, 0, 0];
+        }
+      }
+    }
+    if (n.isEmpty) {
+      return const [
+        Hint('No finished bets yet. This fills up after your first results.'),
+      ];
+    }
+    double rate(String g) {
+      final t = n[g]!.fold(0, (s, x) => s + x);
+      return t == 0 ? 0 : w[g]!.fold(0, (s, x) => s + x) / t;
+    }
+
+    final gs = n.keys.toList()..sort((a, b) => rate(b).compareTo(rate(a)));
+    final small = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
+    String cell(String g, int i) =>
+        n[g]![i] == 0 ? '–' : '${w[g]![i]}/${n[g]![i]}';
+    return [
+      Table(
+        columnWidths: const {0: FlexColumnWidth(3)},
+        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+        children: [
+          TableRow(
+            children: [
+              Text('Bet type', style: small),
+              Text('Utayac', style: small.copyWith(color: hot)),
+              Text('You', style: small.copyWith(color: youBlue)),
+              Text('Agent', style: small.copyWith(color: ourPurple)),
+              Text('All', style: small),
+            ],
+          ),
+          for (final g in gs)
+            TableRow(
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: Theme.of(context).dividerColor),
+                ),
+              ),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  child: Text(g),
+                ),
+                Text(cell(g, 0)),
+                Text(cell(g, 1)),
+                Text(cell(g, 2)),
+                Text(
+                  pct(rate(g)),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: rate(g) >= 0.6
+                        ? pitch
+                        : (rate(g) < 0.45 ? Colors.red : null),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
+      InfoBox(
+        color: pitch,
+        child: Text(
+          'We win most with ${gs.first} (${pct(rate(gs.first))}).'
+          '${gs.length > 1 ? ' We lose most with ${gs.last} (${pct(rate(gs.last))}).' : ''}'
+          '${n.values.fold(0, (s, x) => s + x[0] + x[1] + x[2]) < 60 ? ' Still few bets: this can be luck.' : ''}',
+        ),
+      ),
+    ];
+  }
+
+  /// Why small odds lose: every factor the lab measured, ranked by how
+  /// much it hurts favourites. Only factors with 40 games or more.
+  List<Widget> _whyLose(OldStudy? old) {
+    if (old == null || old.fx['all']!.n == 0) {
+      return const [Hint('Waiting for the old seasons to be studied.')];
+    }
+    final all = old.fx['all']!;
+    final rows = [
+      for (final k in riskFactors.keys)
+        if (factorGap(old.fx[k]) != null)
+          (k, old.fx[k]!, factorGap(old.fx[k])!),
+    ]..sort((a, b) => b.$3.compareTo(a.$3));
+    return [
+      Hint(
+        'Favourites at odds 1.50 or less: ${all.n} games. They won ${pct(all.winRate)}; the odds said ${pct(all.saidRate)}. Below, each situation the lab found, the most dangerous first.',
+      ),
+      for (final (k, b, gap) in rows)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: Text(riskFactors[k]!)),
+                  Text(
+                    pct(b.winRate),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16,
+                      color: gap >= 0.025 ? Colors.red : pitch,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              PctBar(b.winRate, color: gap >= 0.025 ? Colors.red : pitch),
+              Hint(
+                '${b.n} games · the odds said ${pct(b.saidRate)} · ${gap >= 0.025 ? 'lose ${(gap * 100).toStringAsFixed(1)} points more than the odds say: a warning' : (gap <= -0.025 ? 'win more than the odds say' : 'no real difference')}',
+              ),
+            ],
+          ),
+        ),
+      const InfoBox(
+        child: Text(
+          'Risk management: the lab adds a factor to the warnings only when old seasons show it really hurts favourites (40+ games and 2.5 points or more). New data can add or remove factors by itself.',
+        ),
+      ),
+    ];
+  }
+
+  /// Missing players and second team: chances before and after.
+  List<Widget> _missing() {
+    final ms = app.matchesOn(day).where((r) => !r.fx.finished).toList();
+    final st = app.missingStudy;
+    final out = <Widget>[];
+    for (final r in ms) {
+      final e = app.missingEffect(r);
+      if (e == null) continue;
+      final b = e.before, a = e.after;
+      String line(String l, double x, double y) => '$l: ${pct(x)} → ${pct(y)}';
+      out.add(
+        Card(
+          margin: const EdgeInsets.only(top: 8),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${r.fx.home} – ${r.fx.away}',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+                for (final w in e.why) Hint(w),
+                const SizedBox(height: 4),
+                Text(line('${r.fx.home} wins', b.home, a.home)),
+                Text(line('${r.fx.away} wins', b.away, a.away)),
+                Text(
+                  line(
+                    'Over 2.5 goals',
+                    b.byId('O2.5')?.p ?? 0,
+                    a.byId('O2.5')?.p ?? 0,
+                  ),
+                ),
+                Text(line('Both teams score', b.btts, a.btts)),
+                Hint(
+                  'Expected goals ${b.lh.toStringAsFixed(2)}–${b.la.toStringAsFixed(2)} → ${a.lh.toStringAsFixed(2)}–${a.la.toStringAsFixed(2)}',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    if (out.isEmpty) {
+      out.add(
+        Hint(
+          app.settings.afKey.isEmpty
+              ? 'No missing players known. Add your API-Football key in Settings, or tell Utayac (for example "Mbappé will not play").'
+              : 'No missing key player or second team found for this day.',
+        ),
+      );
+    }
+    if (st != null && st.games > 0) {
+      out.add(const SizedBox(height: 8));
+      out.add(
+        Text(
+          'What old games say (${st.games} team games, ${st.seasons} season${st.seasons > 1 ? 's' : ''}):',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      );
+      for (int i = 0; i < 4; i++) {
+        out.add(
+          Hint(
+            '${MissingStudy.labels[i]}: goals ×${st.ratio(i).toStringAsFixed(2)}${st.n[i] < 15 ? ' (few games, careful guess)' : ' (${st.n[i]} games)'}',
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
   List<Widget> _danger() {
     final ms = app.matchesOn(day).where((r) => !r.fx.finished).toList();
     final list = [
@@ -170,18 +395,36 @@ class _LabScreenState extends State<LabScreen> {
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 2),
-              Text(d.text),
+              if (d.signals.isEmpty)
+                Text(d.text)
+              else
+                for (final (t, src) in d.signals)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(text: '• $t '),
+                          TextSpan(
+                            text: '($src)',
+                            style: const TextStyle(fontStyle: FontStyle.italic),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
             ],
           ),
         ),
       const Hint(
-        'The lab checks the table, the form and the next games. It cannot know if a game is "sold". It only sees when a team has less reason to fight.',
+        'The lab mixes many signals: the table, the calendar, form, missing players (API-Football), the news, odds going the wrong way, and every situation that made favourites lose in old seasons. It cannot know if a game is "sold"; it only sees when a team has less reason or less power to win.',
       ),
     ];
   }
 
   List<Widget> _challenge(OldStudy? old) {
-    final all = {for (final w in players.keys) w: app.comboFor(w, day)};
+    const three = ['you', 'utayac', 'agent'];
+    final all = {for (final w in three) w: app.comboFor(w, day)};
     final chances = {
       for (final e in all.entries)
         if (e.value != null)
@@ -193,9 +436,7 @@ class _LabScreenState extends State<LabScreen> {
     final best = chances.isEmpty
         ? null
         : chances.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
-    return [
-      for (final w in players.keys) _comboMath(w, all[w], w == best, old),
-    ];
+    return [for (final w in three) _comboMath(w, all[w], w == best, old)];
   }
 
   Widget _comboMath(String who, Combo? c, bool best, OldStudy? old) {
@@ -220,12 +461,15 @@ class _LabScreenState extends State<LabScreen> {
           children: [
             Row(
               children: [
-                Text(
-                  players[who]!,
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    color: col,
+                Flexible(
+                  child: Text(
+                    players[who]!,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      color: col,
+                    ),
                   ),
                 ),
                 if (best) ...[
@@ -331,6 +575,7 @@ class _LabScreenState extends State<LabScreen> {
                   _fig('Fair odds', m.fairOdds.toStringAsFixed(2)),
                   _fig('Odds say', pct(m.bookChance)),
                   _fig('Value', signedPctText(m.value)),
+                  _fig('Lost by one bet', pct(_oneOff(legs))),
                 ],
               ),
               const SizedBox(height: 6),
@@ -356,6 +601,19 @@ class _LabScreenState extends State<LabScreen> {
         ),
       ),
     );
+  }
+
+  /// The chance that exactly one bet loses: the painful near miss.
+  double _oneOff(List<ComboLeg> legs) {
+    double s = 0;
+    for (int i = 0; i < legs.length; i++) {
+      var p = 1 - legs[i].prob;
+      for (int j = 0; j < legs.length; j++) {
+        if (j != i) p *= legs[j].prob;
+      }
+      s += p;
+    }
+    return s;
   }
 
   Widget _fig(String l, String v) => Column(
@@ -497,54 +755,6 @@ class _LabScreenState extends State<LabScreen> {
             if (bad.isNotEmpty)
               'Careful with ${bad.map((b) => b.label).join(', ')}: they lose more than the odds say.',
           ].join(' '),
-        ),
-      ),
-    ];
-  }
-
-  List<Widget> _situations(OldStudy? old) {
-    if (old == null || old.sit.values.every((b) => b.n == 0)) {
-      return const [Hint('Waiting for the old seasons to be studied.')];
-    }
-    return [
-      for (final s in situations)
-        if (old.sit[s]!.n > 0)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(child: Text(s)),
-                    Text(
-                      pct(old.sit[s]!.winRate),
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                        color: old.sit[s]!.winRate < old.sit[s]!.saidRate - 0.03
-                            ? Colors.red
-                            : pitch,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                PctBar(
-                  old.sit[s]!.winRate,
-                  color: old.sit[s]!.winRate < old.sit[s]!.saidRate - 0.03
-                      ? Colors.red
-                      : pitch,
-                ),
-                Hint(
-                  '${old.sit[s]!.n} games · the odds said ${pct(old.sit[s]!.saidRate)}',
-                ),
-              ],
-            ),
-          ),
-      const InfoBox(
-        child: Text(
-          'Risk management: even at odds 1.10, a favourite can lose when it has no reason to fight or a big game soon. The lab warns you when one of the three players bets on such a game.',
         ),
       ),
     ];

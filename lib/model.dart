@@ -217,6 +217,9 @@ List<Market> chooseAppBets(
 
 /// Utayac's bets: all the bets it thinks can happen. Up to [max], one per
 /// bet type, chance 55% or more, odds in the range, best chance first.
+/// Utayac's bets: only what it thinks will win (70% or more), one per bet
+/// type. Usually 1 or 2 per match; up to 4 only when the match is very
+/// clear (3 bets of 78% or more). None when it is not sure.
 List<Market> utayacBets(
   Prediction p,
   Map<String, double> prices,
@@ -226,7 +229,7 @@ List<Market> utayacBets(
 }) {
   final hasOdds = prices.length >= 3;
   final c = p.markets.where((m) {
-    if (!m.auto || m.p < 0.55) return false;
+    if (!m.auto || m.p < 0.70) return false;
     final o = prices[m.id] ?? m.fairOdds;
     if (o < lo - 0.001 || o > hi + 0.001) return false;
     // With real odds, skip bets that are clearly a bad price.
@@ -235,14 +238,14 @@ List<Market> utayacBets(
     }
     return true;
   }).toList()..sort((a, b) => b.p.compareTo(a.p));
-  final out = <Market>[];
+  final sure = <Market>[];
   final seen = <String>{};
   for (final m in c) {
-    if (!seen.add(groupOf(m.id))) continue;
-    out.add(m);
-    if (out.length == max) break;
+    if (seen.add(groupOf(m.id))) sure.add(m);
   }
-  return out;
+  final strong = sure.where((m) => m.p >= 0.78).length;
+  final n = strong >= 3 ? max : (strong >= 2 ? 2 : 1);
+  return sure.take(n).toList();
 }
 
 class Decision {

@@ -358,9 +358,15 @@ String oddsText(double? odds, double p) =>
     odds == null ? '≈${(1 / p).toStringAsFixed(2)}' : odds.toStringAsFixed(2);
 
 /// The three players.
-const players = {'utayac': 'Utayac', 'you': 'You', 'agent': 'Agent'};
-Color playerColor(String who) =>
-    who == 'you' ? youBlue : (who == 'agent' ? ourPurple : hot);
+const players = {
+  'utayac': 'Utayac',
+  'you': 'You',
+  'agent': 'Agent',
+  'high': 'High stake',
+};
+Color playerColor(String who) => who == 'you'
+    ? youBlue
+    : (who == 'agent' ? ourPurple : (who == 'high' ? Colors.red : hot));
 
 /// "Today", "Tomorrow", "Yesterday" or "Mon 7".
 String dayName(int offset) {

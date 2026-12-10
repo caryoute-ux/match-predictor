@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/agent.dart';
@@ -93,17 +95,59 @@ class Home extends StatefulWidget {
   State<Home> createState() => HomeState();
 }
 
-class HomeState extends State<Home> {
+class HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
+  Timer? _live;
+  DateTime? _away;
 
   static HomeState? of(BuildContext c) =>
       c.findAncestorStateOfType<HomeState>();
 
   void go(int i) => setState(() => tab = i);
 
+  /// Every 2 minutes: refresh while a match with a bet is playing.
+  void _tick() {
+    final now = DateTime.now();
+    final live = app.records.values.any(
+      (r) =>
+          r.fx.started &&
+          !r.fx.finished &&
+          now.difference(r.fx.kickoff.toLocal()).inMinutes < 150 &&
+          (r.app.isNotEmpty || r.picks.isNotEmpty || r.best != null),
+    );
+    if (live && !app.loading) app.refresh(force: true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _away = DateTime.now();
+      _live?.cancel();
+    } else if (state == AppLifecycleState.resumed) {
+      final back = _away;
+      _away = null;
+      _live?.cancel();
+      _live = Timer.periodic(const Duration(minutes: 2), (_) => _tick());
+      if (back != null &&
+          DateTime.now().difference(back).inMinutes >= 10 &&
+          app.settings.footballKey.isNotEmpty) {
+        app.refresh(force: true);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _live?.cancel();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _live = Timer.periodic(const Duration(minutes: 2), (_) => _tick());
     if (app.settings.footballKey.isNotEmpty) {
       app.refresh(force: true);
     } else {
