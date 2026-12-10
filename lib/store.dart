@@ -677,19 +677,40 @@ class AppState extends ChangeNotifier {
           'League ids in the answer: ${got.map((f) => f.tournament).toSet().join(', ')}.',
         );
       }
-      final unknown = {
+      // Team names: asked once per league that has new teams
+      // (1 request each), then kept on the phone.
+      final unknownBy = <int, int>{};
+      for (final f in fixtures) {
+        for (final id in [f.p1, f.p2]) {
+          if (!teamNames.containsKey(id) && f.tournament != null) {
+            unknownBy[f.tournament!] = (unknownBy[f.tournament!] ?? 0) + 1;
+          }
+        }
+      }
+      for (final t in unknownBy.keys) {
+        if (limit - (oddsUsed ?? 0) < 5) break;
+        try {
+          final names = await api.fixtureNames(t);
+          oddsUsed = oddsUsed! + 1;
+          teamNames.addAll(names);
+          log.add(
+            '4b. Team names for league $t: ${names.length} found (${unknownBy[t]} were missing).',
+          );
+        } on ApiError catch (e) {
+          log.add('✗ Team names for league $t: ${e.message}');
+        }
+      }
+      final stillUnknown = {
         for (final f in fixtures) ...[f.p1, f.p2],
       }.where((id) => !teamNames.containsKey(id));
-      if (unknown.isNotEmpty &&
+      if (stillUnknown.isNotEmpty &&
           (teamsTime == null ||
               now.difference(teamsTime!) > const Duration(hours: 20))) {
         final all = await api.participants();
         oddsUsed = oddsUsed! + 1;
         teamsTime = now;
-        for (final f in fixtures) {
-          for (final id in [f.p1, f.p2]) {
-            if (all[id] != null) teamNames[id] = all[id]!;
-          }
+        for (final id in stillUnknown) {
+          if (all[id] != null) teamNames[id] = all[id]!;
         }
       }
       int found = 0;
@@ -706,10 +727,15 @@ class AppState extends ChangeNotifier {
           if (tid != null && f.tournament != null && f.tournament != tid) {
             continue;
           }
-          if (f.start.difference(r.fx.kickoff).inMinutes.abs() > 180) continue;
+          final gap = f.start.difference(r.fx.kickoff).inMinutes.abs();
+          if (gap > 180) continue;
           final s1 = nameSim(r.fx.home, teamNames[f.p1] ?? '');
           final s2 = nameSim(r.fx.away, teamNames[f.p2] ?? '');
-          if (s1 < 0.34 || s2 < 0.34) continue;
+          // Same kick-off and one team clearly the same: enough
+          // ("HSV" = "Hamburger SV" when "Schalke" = "Schalke 04").
+          final sameTime =
+              gap <= 20 && max(s1, s2) >= 0.6 && min(s1, s2) >= 0.15;
+          if (!sameTime && (s1 < 0.34 || s2 < 0.34)) continue;
           if (s1 + s2 > bs) {
             bs = s1 + s2;
             best = f;

@@ -109,6 +109,27 @@ class OddsPapi {
         .toList();
   }
 
+  /// 1 request. Team names of one league's coming matches: id -> name.
+  Future<Map<String, String>> fixtureNames(int tournamentId) async {
+    dynamic j;
+    try {
+      j = await _get('/fixtures', {
+        'tournamentId': '$tournamentId',
+        'statusId': '0',
+      });
+    } on ApiError {
+      j = await _get('/fixtures', {'tournamentId': '$tournamentId'});
+    }
+    final out = <String, String>{};
+    for (final f in _list(j)) {
+      for (final k in ['1', '2']) {
+        final id = f['participant${k}Id'], n = f['participant${k}Name'];
+        if (id != null && n != null && '$n'.isNotEmpty) out['$id'] = '$n';
+      }
+    }
+    return out;
+  }
+
   /// 1 request. All soccer leagues (only used if a league id is wrong).
   Future<List<Map<String, dynamic>>> tournaments() async =>
       _list(await _get('/tournaments', {'sportId': '10'}));
