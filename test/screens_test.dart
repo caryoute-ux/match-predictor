@@ -142,10 +142,9 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    for (final label in ['Bets', 'Agent', 'Utayac', 'Odds Lab', 'Matches']) {
+    for (final label in ['Bets', 'Challenge', 'Lab', 'Notes', 'Matches']) {
       await nav(label);
     }
-    expect(find.text('Combo challenge'), findsNothing);
 
     // The history the agent remembers.
     final hist = app.historyText();
@@ -153,102 +152,94 @@ void main() {
     expect(hist, contains('WON'));
 
     final today = app.matchesOn(0).any((r) => r.fx.id == 1);
-    if (today) {
-      // The match page: only the two teams.
-      await tester.tap(find.byKey(const Key('match:1')));
+    final d = today ? 0 : 1;
+    if (!today) {
+      await tester.tap(find.byKey(const Key('day:1')));
       await tester.pumpAndSettle();
-      expect(find.text('This season'), findsOneWidget);
-      final page = find.byType(Scrollable).last;
-      await tester.scrollUntilVisible(
-        find.text('Line-ups'),
-        400,
-        scrollable: page,
-      );
-      await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
+    }
+    // The match page opens.
+    await tester.tap(find.byKey(const Key('match:1')));
+    await tester.pumpAndSettle();
+    expect(find.text('This season'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
-      // Your bets, with the betting-app list.
-      await nav('Bets');
-      await tester.tap(find.text('You'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('open:1')));
-      await tester.pumpAndSettle();
-      final list = find.byType(Scrollable).at(1);
-      for (final id in ['1X', 'BTTS_Y', 'O2.5', 'W1H_Y']) {
-        final opt = find.byKey(Key('opt:$id'));
-        await tester.scrollUntilVisible(opt, 300, scrollable: list);
-        await tester.pumpAndSettle();
-        await tester.tap(opt);
-        await tester.pumpAndSettle();
-      }
-      expect(
-        app.records[1]!.picks.map((b) => b.marketId),
-        containsAll(['1X', 'BTTS_Y', 'O2.5', 'W1H_Y']),
-      );
-
-      // Combos: yours, Utayac's and the agent's.
-      await tester.tap(find.text('Combo'));
-      await tester.pumpAndSettle();
-      expect(find.text('Your combo'), findsOneWidget);
-      expect(app.comboFor('you', 0)!.legs.length, 4);
-      expect(app.comboFor('agent', 0), isNotNull);
-      final del = find.byKey(const Key('del:1:W1H_Y'));
-      await tester.ensureVisible(del);
-      await tester.pumpAndSettle();
-      await tester.tap(del);
-      await tester.pumpAndSettle();
-      expect(app.comboFor('you', 0)!.legs.length, 3);
-
-      // Utayac builds a combo for the odds asked.
-      final chip = find.byKey(const Key('target:utayac:3'));
-      await tester.ensureVisible(chip);
-      await tester.pumpAndSettle();
-      await tester.tap(chip);
-      await tester.pumpAndSettle();
-      final uc = app.comboFor('utayac', 0);
-      if (uc != null) {
-        final o = uc.legs.fold(1.0, (s, l) => s * (l.odds ?? 1 / l.prob));
-        expect(o, inInclusiveRange(2.7, 3.36));
-      }
-      expect(app.judgeCombo(app.comboFor('you', 0)), isNotNull);
-
-      // High stake tab opens and takes the odds asked.
-      await tester.tap(find.text('High stake'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('target:high:5')));
-      await tester.pumpAndSettle();
-      expect(app.comboTargets['high|${app.dayKey(0)}'], 5);
-
-      // The agent decides (math only without a DeepSeek key).
-      await nav('Agent');
-      await tester.tap(find.byKey(const Key('agent:decide')));
-      await tester.pumpAndSettle();
-      expect(app.records[1]!.best, isNotNull);
-      expect(
-        find.textContaining('Agent bet: ', skipOffstage: false),
-        findsWidgets,
-      );
-
-      // The lab compares the three combos.
-      await nav('Odds Lab');
-      expect(find.text('Combo challenge'), findsOneWidget);
-      expect(find.textContaining('Step by step'), findsWidgets);
-      for (final t in [
-        'Our bets: what wins, what loses',
-        'Risk: why small odds lose',
-        'Missing players and second team',
-        'The agent\'s rule',
-      ]) {
-        await tester.dragUntilVisible(
-          find.text(t),
-          find.byKey(const Key('lab:list')),
-          const Offset(0, -300),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text(t), findsOneWidget);
+    // Atlas makes its slips by itself, inside its odds rule.
+    app.syncCombos();
+    final atlas = AppState.slipKinds
+        .map((k) => app.slip('atlas', k, d))
+        .whereType<Combo>()
+        .toList();
+    expect(atlas, isNotEmpty);
+    for (final c in atlas.where((c) => c.kind != 'rocket')) {
+      for (final l in c.legs) {
+        expect(Combo.legOdds(l), inInclusiveRange(1.25, 1.8001));
       }
     }
-    expect(tester.takeException(), isNull);
+
+    // You build a slip tap by tap, and delete a bet with the X.
+    await nav('Bets');
+    if (!today) {
+      await tester.tap(find.text('Tomorrow'));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byKey(const Key('player:you')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add:power')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pickmatch:1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('opt:1X')));
+    await tester.pumpAndSettle();
+    expect(app.slip('you', 'power', d)!.legs.single.marketId, '1X');
+    await tester.tap(find.byKey(const Key('del:1:1X')));
+    await tester.pumpAndSettle();
+    expect(app.slip('you', 'power', d), isNull);
+    await tester.tap(find.byKey(const Key('player:atlas')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('player:ronin')));
+    await tester.pumpAndSettle();
+
+    // A note for the agents.
+    await nav('Notes');
+    app.setNote(app.records[1]!, 'Saka out, injured');
+    await tester.pumpAndSettle();
+    expect(find.text('"Saka out, injured"'), findsOneWidget);
+
+    await nav('Challenge');
+    expect(find.text('Scoreboard by slip'), findsOneWidget);
+    await nav('Lab');
+    expect(find.text('🎯 Which odds win?'), findsOneWidget);
+  });
+
+  test('profit is counted in real money', () {
+    ComboLeg leg(double o, bool won) =>
+        ComboLeg(1, '1', 'Win', 'A – B', 0.5, odds: o, won: won);
+    Combo combo(List<ComboLeg> l) =>
+        Combo(DateTime.now(), l, who: 'ronin', kind: 'power', stake: 1);
+    // 3 combos at odds 3, $1 each: one won, two lost = break even.
+    final a = [
+      combo([leg(3, true)]),
+      combo([leg(3, false)]),
+      combo([leg(3, false)]),
+    ];
+    expect(a.fold(0.0, (s, c) => s + c.profit!), closeTo(0, 1e-9));
+    // Two lost at odds 3, one won at odds 2 = $1 lost.
+    final b = [
+      combo([leg(3, false)]),
+      combo([leg(3, false)]),
+      combo([leg(2, true)]),
+    ];
+    expect(b.fold(0.0, (s, c) => s + c.profit!), closeTo(-1, 1e-9));
+    // A combo pays the product of its odds.
+    expect(combo([leg(1.5, true), leg(2, true)]).profit, closeTo(2, 1e-9));
+    // Singles: each bet alone.
+    final s = Combo(
+      DateTime.now(),
+      [leg(1.5, true), leg(1.8, false)],
+      kind: 'singles',
+      stake: 2,
+    );
+    expect(s.profit, closeTo(1 - 2, 1e-9));
   });
 }

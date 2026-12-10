@@ -230,9 +230,9 @@ class _LogoPainter extends CustomPainter {
       Offset.zero & s,
       Radius.circular(15 * u),
     );
-    c.drawRRect(bg, Paint()..color = Colors.white);
+    c.drawRRect(bg, Paint()..color = pitch);
     final ring = Paint()
-      ..color = pitch
+      ..color = ink
       ..style = PaintingStyle.stroke
       ..strokeWidth = 4.5 * u;
     c.drawCircle(Offset(30 * u, 32 * u), 18 * u, ring);
@@ -243,7 +243,7 @@ class _LogoPainter extends CustomPainter {
       ..lineTo(24.7 * u, 38.7 * u)
       ..lineTo(21.5 * u, 28.7 * u)
       ..close();
-    c.drawPath(pent, Paint()..color = pitch);
+    c.drawPath(pent, Paint()..color = ink);
     final line = Path()
       ..moveTo(12 * u, 50 * u)
       ..lineTo(26 * u, 38 * u)
@@ -252,13 +252,17 @@ class _LogoPainter extends CustomPainter {
     c.drawPath(
       line,
       Paint()
-        ..color = hot
+        ..color = Colors.white
         ..style = PaintingStyle.stroke
         ..strokeWidth = 5 * u
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
-    c.drawCircle(Offset(52 * u, 21 * u), 4.5 * u, Paint()..color = hot);
+    c.drawCircle(
+      Offset(52 * u, 21 * u),
+      4.5 * u,
+      Paint()..color = Colors.white,
+    );
   }
 
   @override
@@ -357,16 +361,35 @@ class PctBar extends StatelessWidget {
 String oddsText(double? odds, double p) =>
     odds == null ? '≈${(1 / p).toStringAsFixed(2)}' : odds.toStringAsFixed(2);
 
-/// The three players.
+/// The three players (and old names from earlier versions).
 const players = {
-  'utayac': 'Utayac',
+  'ronin': 'Ronin',
+  'atlas': 'Atlas',
   'you': 'You',
+  'utayac': 'Utayac',
   'agent': 'Agent',
   'high': 'High stake',
 };
-Color playerColor(String who) => who == 'you'
-    ? youBlue
-    : (who == 'agent' ? ourPurple : (who == 'high' ? Colors.red : hot));
+Color playerColor(String who) => switch (who) {
+  'you' => youBlue,
+  'atlas' || 'agent' => ourPurple,
+  'high' => Colors.red,
+  _ => pitch,
+};
+
+const slipNames = {
+  'shield': ('🛡', 'Shield', 'Safe combo'),
+  'power': ('⚡', 'Power', 'Main combo'),
+  'singles': ('🎯', 'Singles', 'Up to 5 single bets'),
+  'rocket': ('🚀', 'Rocket', 'Total odds 10 or more'),
+};
+
+String money(double v, {bool sign = true}) {
+  final s = v.abs() >= 100
+      ? v.abs().toStringAsFixed(0)
+      : v.abs().toStringAsFixed(2);
+  return '${v < 0 ? '−' : (sign && v > 0 ? '+' : '')}\$$s';
+}
 
 /// "Today", "Tomorrow", "Yesterday" or "Mon 7".
 String dayName(int offset) {

@@ -125,6 +125,7 @@ class AppState extends ChangeNotifier {
     'settings': settings.toJson(),
     'records': records.values.map((r) => r.toJson()).toList(),
     'combos': combos.map((c) => c.toJson()).toList(),
+    'ronin': {'days': roninDays, 'm': costMonth, 'i': tokIn, 'o': tokOut},
     'general': general.map((c) => c.toJson()).toList(),
     'statsCache': statsCache,
     'statsTime': statsTime,
@@ -188,6 +189,13 @@ class AppState extends ChangeNotifier {
       combos
         ..clear()
         ..addAll((j['combos'] as List).map((c) => Combo.fromJson(c)));
+    }
+    if (j['ronin'] is Map) {
+      final x = j['ronin'] as Map;
+      roninDays = Map<String, String>.from(x['days'] ?? {});
+      costMonth = x['m'] ?? '';
+      tokIn = x['i'] ?? 0;
+      tokOut = x['o'] ?? 0;
     }
     if (j['general'] != null) {
       general
@@ -372,6 +380,7 @@ class AppState extends ChangeNotifier {
       relearn();
       agentDaily();
       syncCombos();
+      roninDecide();
       loadOld();
       apiFootballDaily();
     } on ApiError catch (e) {
@@ -514,10 +523,12 @@ class AppState extends ChangeNotifier {
     final lhS =
         (r.lhStats ?? r.lh) *
         missingFactor(r, true) *
+        noteFactor(r, true) *
         (st == null ? 1 : (st.$1 ? 0.85 : 1.10));
     final laS =
         (r.laStats ?? r.la) *
         missingFactor(r, false) *
+        noteFactor(r, false) *
         (st == null ? 1 : (st.$1 ? 1.10 : 0.85));
     final prices = pricesOf(r);
     final fair = fairChances(prices);
@@ -526,7 +537,9 @@ class AppState extends ChangeNotifier {
       r.lhMarket = fit.$1;
       r.laMarket = fit.$2;
     }
-    final w = learned.wMarket;
+    final w = (_sample[r.fx.id] ?? 99) < 6
+        ? max(learned.wMarket, 0.85)
+        : learned.wMarket;
     r.lh = r.lhMarket == null ? lhS : w * r.lhMarket! + (1 - w) * lhS;
     r.la = r.laMarket == null ? laS : w * r.laMarket! + (1 - w) * laS;
     final p = predictionFor(r);
@@ -2151,6 +2164,12 @@ Be honest: with fewer than 30 bets, say clearly that the sample is small and pat
 
     final (h, lh) = side(f.homeId);
     final (a, la) = side(f.awayId);
+    int games(int id, LeagueStats l) {
+      final t = l.teams[id];
+      return t == null ? 0 : t.homeN + t.awayN;
+    }
+
+    _sample[f.id] = min(games(h, lh), games(a, la));
     final proxy = Fixture(
       id: f.id,
       comp: f.comp,
@@ -2161,7 +2180,13 @@ Be honest: with fewer than 30 bets, say clearly that the sample is small and pat
       homeId: h,
       awayId: a,
     );
-    final e = expectedGoals(proxy, lh, la);
+    var e = expectedGoals(proxy, lh, la);
+    // Fix 1: a team with under 6 games moves toward the average.
+    final nH = games(h, lh).clamp(0, 6) / 6, nA = games(a, la).clamp(0, 6) / 6;
+    if (nH < 1 || nA < 1) {
+      final w = min(nH, nA);
+      e = Expected(w * e.lh + (1 - w) * 1.45, w * e.la + (1 - w) * 1.15, e.why);
+    }
     final why = [
       if (lh.teams.containsKey(h) && h == f.homeId)
         '${f.home}: numbers from European cup games (last 2 seasons).',
@@ -2525,24 +2550,8 @@ Be honest: with fewer than 30 bets, say clearly that the sample is small and pat
     return ymd(DateTime(n.year, n.month, n.day).add(Duration(days: offset)));
   }
 
-  ComboLeg _leg(MatchRecord r, Bet b, {String? was, String? why}) => ComboLeg(
-    r.fx.id,
-    b.marketId,
-    b.label,
-    '${r.fx.home} – ${r.fx.away}',
-    b.prob,
-    odds: b.odds,
-    was: was,
-    why: why,
-  );
-
   // Combos on demand: the odds asked for, by player and day ("utayac|day").
   Map<String, double> comboTargets = {};
-
-  List<ComboLeg> _yourLegs(int offset) => [
-    for (final r in matchesOn(offset))
-      for (final b in r.picks) _leg(r, b),
-  ];
 
   /// A bet of a match as a leg: real odds when we have them.
   ComboLeg _mkLeg(MatchRecord r, Market m, {String? why}) => ComboLeg(
@@ -2612,70 +2621,6 @@ Be honest: with fewer than 30 bets, say clearly that the sample is small and pat
     ];
   }
 
-  /// Utayac's combo: on demand for the odds you ask, else its 3 safest bets.
-  List<ComboLeg> _utayacLegs(int offset) {
-    final t = comboTargets['utayac|${dayKey(offset)}'];
-    if (t != null) return buildForOdds(t, offset) ?? const [];
-    final out = <ComboLeg>[];
-    for (final r in matchesOn(offset)) {
-      if (r.app.isEmpty || danger(r).high) continue;
-      out.add(_leg(r, r.app.first));
-    }
-    out.sort((a, b) => b.prob.compareTo(a.prob));
-    return out.take(3).toList();
-  }
-
-  /// The agent's own combo: alone, from its own bets of 74% or more,
-  /// no dangerous game, 3 bets at most.
-  List<ComboLeg> _agentLegs(int offset) {
-    final out = <ComboLeg>[];
-    for (final r in matchesOn(offset)) {
-      if (r.fx.started || danger(r).high) continue;
-      final prices = pricesOf(r);
-      final m =
-          predictionFor(r).markets.where((m) {
-            final o = prices[m.id] ?? m.fairOdds;
-            return m.auto && m.p >= 0.74 && o >= 1.18;
-          }).toList()..sort(
-            (a, b) =>
-                _agentScore(r, b, prices).compareTo(_agentScore(r, a, prices)),
-          );
-      if (m.isNotEmpty) out.add(_mkLeg(r, m.first));
-    }
-    out.sort((a, b) => b.prob.compareTo(a.prob));
-    return out.take(3).toList();
-  }
-
-  /// High stake: riskier bets near 50% (odds 1.70-2.40) with an edge,
-  /// for the odds you ask. Needs real odds.
-  List<ComboLeg>? _highLegs(int offset) {
-    final t = comboTargets['high|${dayKey(offset)}'];
-    if (t == null) return null;
-    return buildForOdds(
-      t,
-      offset,
-      minP: 0.38,
-      loOdds: 1.7,
-      hiOdds: 2.4,
-      needValue: true,
-      why: (r, m) => _sourceOf(r, m),
-    );
-  }
-
-  /// Where a bet's idea comes from, for the High stake card.
-  String _sourceOf(MatchRecord r, Market m) {
-    final parts = <String>[
-      if (r.app.any((b) => b.marketId == m.id)) 'Utayac',
-      if (r.picks.any((b) => b.marketId == m.id)) 'your pick',
-      if (r.best?.marketId == m.id) 'agent',
-      if ((r.quotes[m.id]?.open ?? 0) > (r.quotes[m.id]?.price ?? 0))
-        'odds dropping',
-      if ((afMissing[r.fx.id] ?? const []).isNotEmpty) 'missing players',
-    ];
-    final p = pricesOf(r)[m.id];
-    return '${parts.isEmpty ? 'Agent: data' : parts.join(' + ')} · edge ${signedPct(m.p * (p ?? m.fairOdds) - 1)}';
-  }
-
   /// Sets the odds you want for Utayac's or the High stake combo.
   void setComboTarget(String who, int offset, double? odds) {
     final k = '$who|${dayKey(offset)}';
@@ -2696,31 +2641,7 @@ Be honest: with fewer than 30 bets, say clearly that the sample is small and pat
   /// Keeps today's and tomorrow's combos up to date until the first match
   /// of a combo starts. Then the combo is fixed and waits for its results.
   void syncCombos() {
-    for (final d in [0, 1]) {
-      final day = dayKey(d);
-      final legs = <String, List<ComboLeg>>{
-        'you': _yourLegs(d),
-        'utayac': _utayacLegs(d),
-        'agent': _agentLegs(d),
-        'high': _highLegs(d) ?? const [],
-      };
-      legs.forEach((who, l) {
-        final c = combos.where((c) => c.who == who && c.day == day).firstOrNull;
-        if (c != null &&
-            c.legs.any((x) => records[x.matchId]?.fx.started ?? true)) {
-          return;
-        }
-        if (l.isEmpty) {
-          if (c != null) combos.remove(c);
-          return;
-        }
-        if (c == null) {
-          combos.add(Combo(DateTime.now(), l, who: who, day: day));
-        } else {
-          c.legs = l;
-        }
-      });
-    }
+    _syncAtlas();
   }
 
   /// The agent's mark for a combo (1-10) and why.
@@ -2916,6 +2837,599 @@ Be honest: with fewer than 30 bets, say clearly that the sample is small and pat
     syncCombos();
     changed();
   }
+
+  // ---------- The challenge: Ronin, Atlas and you ----------
+
+  static const players = ['ronin', 'atlas', 'you'];
+  static const slipKinds = ['shield', 'power', 'singles', 'rocket'];
+
+  /// Odds rule for one player.
+  (double, double) rangeFor(String who) => who == 'you' && !settings.sameRange
+      ? (1.01, 50.0)
+      : (settings.agentLo, settings.agentHi);
+
+  Combo? slip(String who, String kind, int offset) => combos
+      .where((c) => c.who == who && c.kind == kind && c.day == dayKey(offset))
+      .firstOrNull;
+
+  bool _locked(Combo c) =>
+      c.legs.any((l) => records[l.matchId]?.fx.started ?? true);
+
+  bool slipLocked(Combo? c) => c != null && _locked(c);
+
+  /// Every slip of the new challenge (not the old combos).
+  Iterable<Combo> get slips =>
+      combos.where((c) => players.contains(c.who) && c.kind.isNotEmpty);
+
+  // --- Fix 1: small samples lean on the bookmaker and the average ---
+  final Map<int, int> _sample = {}; // match id -> fewest games of a team
+
+  // --- What every player learned, per bet type (needs 15 bets) ---
+
+  /// Settled legs of a player's slips, with the slip's kind.
+  List<(Combo, ComboLeg)> settledLegs(String? who) => [
+    for (final c in slips)
+      if (who == null || c.who == who)
+        for (final l in c.legs)
+          if (l.won != null) (c, l),
+  ];
+
+  /// Won minus expected per bet type. [who] = null pools all three
+  /// players: the shared lessons.
+  Map<String, (int, double)> typeGap(String? who) {
+    final n = <String, int>{}, gap = <String, double>{};
+    for (final (_, l) in settledLegs(who)) {
+      final g = groupOf(l.marketId);
+      n[g] = (n[g] ?? 0) + 1;
+      gap[g] = (gap[g] ?? 0) + (l.won! ? 1 : 0) - l.prob;
+    }
+    return {for (final g in n.keys) g: (n[g]!, gap[g]! / n[g]!)};
+  }
+
+  /// Corrections used in the decisions: own lessons count twice as much
+  /// as the shared ones, and a type needs 15 bets.
+  Map<String, double> corrections(String who) {
+    final own = typeGap(who), all = typeGap(null);
+    final out = <String, double>{};
+    for (final g in {...own.keys, ...all.keys}) {
+      final o = own[g], a = all[g];
+      var v = 0.0, w = 0.0;
+      if (o != null && o.$1 >= 15) {
+        v += o.$2 * 2;
+        w += 2;
+      }
+      if (a != null && a.$1 >= 15) {
+        v += a.$2;
+        w += 1;
+      }
+      if (w > 0) out[g] = (v / w).clamp(-0.08, 0.08);
+    }
+    // Fix 6: bet types you win more than expected count a little more.
+    final you = typeGap('you');
+    you.forEach((g, x) {
+      if (x.$1 >= 8 && x.$2 > 0.05) out[g] = (out[g] ?? 0) + 0.02;
+    });
+    return out;
+  }
+
+  /// Why a lost bet failed, from what we knew then.
+  String whyLost(ComboLeg l) {
+    final r = records[l.matchId];
+    if (r == null) return 'Bad luck: it had ${pct(l.prob)} chance.';
+    final f = r.fx;
+    final goals = (f.ftH ?? 0) + (f.ftA ?? 0);
+    final q = r.quotes[l.marketId];
+    final mk = fairChances(pricesOf(r))[l.marketId];
+    final small = (_sample[f.id] ?? 99) < 6;
+    if (small) return 'Too little data: a team had fewer than 6 games.';
+    if (mk != null && l.prob - mk > 0.08) {
+      return 'Too sure: we said ${pct(l.prob)}, the bookmaker ${pct(mk)}.';
+    }
+    if (q != null && q.move > 0.03) {
+      return 'The odds rose before kick-off (${q.open.toStringAsFixed(2)} → ${q.price.toStringAsFixed(2)}): money went the other way.';
+    }
+    if (_isUnder(l.marketId) && goals >= 4) {
+      return 'An "under" in a game with $goals goals.';
+    }
+    if (danger(r).level > 0) return 'Dangerous game: ${danger(r).text}';
+    return 'Normal bad luck: it had ${pct(l.prob)} chance.';
+  }
+
+  /// The correction that comes from a lost bet's reason.
+  String fixFor(String why) {
+    if (why.startsWith('Too little')) {
+      return 'Teams with under 6 games now lean on the bookmaker.';
+    }
+    if (why.startsWith('Too sure')) {
+      return 'A chance 10 points above the bookmaker is now a warning, not a bet.';
+    }
+    if (why.startsWith('The odds rose')) {
+      return 'Rising odds now lower the score of a bet.';
+    }
+    if (why.startsWith('An "under"')) {
+      return 'Unders need a bigger margin in cups and high-scoring games.';
+    }
+    if (why.startsWith('Dangerous')) return 'Dangerous games are skipped.';
+    return 'No change: one loss at this chance is normal.';
+  }
+
+  static bool _isUnder(String id) =>
+      id.startsWith('U') ||
+      ((id.startsWith('H') || id.startsWith('A')) && id.contains('U'));
+
+  // --- Atlas: the math player ---
+
+  /// A bet Atlas may use, with its score; null = not allowed.
+  double? _atlasScore(
+    MatchRecord r,
+    Market m,
+    Map<String, double> prices,
+    Map<String, double> fair,
+    Map<String, double> corr,
+    double lo,
+    double hi,
+  ) {
+    if (!m.auto) return null;
+    final o = prices[m.id] ?? m.fairOdds;
+    if (o < lo - 0.001 || o > hi + 0.001) return null;
+    final mk = fair[m.id];
+    // Fix 2: far above the bookmaker = the app is probably wrong.
+    if (mk != null && m.p - mk > 0.10) return null;
+    var s = prices[m.id] == null ? -0.02 : m.p * prices[m.id]! - 1;
+    s += (m.p - 0.6) * 0.5;
+    s += corr[groupOf(m.id)] ?? 0;
+    final q = r.quotes[m.id];
+    if (q != null && q.move > 0.03) s -= 0.04;
+    // Fix 5: unders need more proof in cups and high-scoring games.
+    if (_isUnder(m.id) && (isCup(r.fx.comp) || r.lh + r.la > 2.9)) s -= 0.06;
+    if ((_sample[r.fx.id] ?? 99) < 6) s -= 0.03;
+    return s;
+  }
+
+  List<(MatchRecord, Market, double)> _atlasOptions(
+    int offset,
+    double lo,
+    double hi,
+  ) {
+    final corr = corrections('atlas');
+    final out = <(MatchRecord, Market, double)>[];
+    for (final r in matchesOn(offset)) {
+      if (r.fx.started || danger(r).high) continue;
+      final prices = pricesOf(r), fair = fairChances(prices);
+      for (final m in predictionFor(r).markets) {
+        final s = _atlasScore(r, m, prices, fair, corr, lo, hi);
+        if (s != null) out.add((r, m, s));
+      }
+    }
+    out.sort((a, b) => b.$3.compareTo(a.$3));
+    return out;
+  }
+
+  /// Best legs, one per match, different bet types, at most one under.
+  List<ComboLeg> _pickLegs(
+    List<(MatchRecord, Market, double)> opts,
+    int n, {
+    bool diverse = true,
+    Set<String> avoid = const {},
+  }) {
+    final out = <ComboLeg>[];
+    final usedM = <int>{}, usedG = <String>{};
+    var unders = 0;
+    for (final pass in [0, 1]) {
+      for (final (r, m, _) in opts) {
+        if (out.length >= n) break;
+        if (usedM.contains(r.fx.id)) continue;
+        final g = groupOf(m.id);
+        if (diverse && pass == 0 && usedG.contains(g)) continue;
+        if (_isUnder(m.id) && unders >= 1) continue;
+        if (pass == 0 && avoid.contains('${r.fx.id}|${m.id}')) continue;
+        usedM.add(r.fx.id);
+        usedG.add(g);
+        if (_isUnder(m.id)) unders++;
+        out.add(_mkLeg(r, m));
+      }
+    }
+    return out;
+  }
+
+  Map<String, List<ComboLeg>> atlasSlips(int offset) {
+    final (lo, hi) = rangeFor('atlas');
+    final opts = _atlasOptions(offset, lo, hi);
+    // Shield: the 3 safest bets.
+    final safe = [...opts.where((x) => x.$2.p >= 0.7)]
+      ..sort((a, b) => b.$2.p.compareTo(a.$2.p));
+    final shield = _pickLegs(safe, 3, diverse: false);
+    // Power: 2-3 bets with the best score, new ideas each day (fix 3).
+    final yesterday = slip('atlas', 'power', offset - 1);
+    final avoid = {
+      for (final l in yesterday?.legs ?? const <ComboLeg>[])
+        '${l.matchId}|${l.marketId}',
+      for (final l in shield) '${l.matchId}|${l.marketId}',
+    };
+    final power = _pickLegs(opts, 3, avoid: avoid);
+    // Singles (fix 4): statistics and bookmaker both 68%+, odds 1.30+.
+    final singles = <(MatchRecord, Market, double)>[];
+    for (final x in opts) {
+      final (r, m, _) = x;
+      final prices = pricesOf(r);
+      final o = prices[m.id] ?? m.fairOdds;
+      final mk = fairChances(prices)[m.id];
+      final st = r.lhStats == null
+          ? m.p
+          : predict(
+                  r.fx.home,
+                  r.fx.away,
+                  r.lhStats!,
+                  r.laStats!,
+                ).byId(m.id)?.p ??
+                m.p;
+      if (o < 1.3 || st < 0.68) continue;
+      if (mk != null ? mk < 0.68 : m.p < 0.72) continue;
+      singles.add(x);
+    }
+    final single = _pickLegs(singles, 5, diverse: false);
+    // Rocket: total odds 10+ with bets up to the Rocket limit.
+    final rocket =
+        buildForOdds(
+          10,
+          offset,
+          minP: 0.4,
+          loOdds: lo,
+          hiOdds: settings.rocketMax,
+        ) ??
+        const <ComboLeg>[];
+    return {
+      'shield': shield.length >= 2 ? shield : const [],
+      'power': power.length >= 2 ? power : const [],
+      'singles': single,
+      'rocket': rocket,
+    };
+  }
+
+  void _syncAtlas() {
+    for (final d in [0, 1]) {
+      final day = dayKey(d);
+      atlasSlips(d).forEach((kind, legs) {
+        final c = slip('atlas', kind, d);
+        if (c != null && _locked(c)) return;
+        if (legs.isEmpty) {
+          if (c != null) combos.remove(c);
+          return;
+        }
+        if (c == null) {
+          combos.add(
+            Combo(
+              DateTime.now(),
+              legs,
+              who: 'atlas',
+              day: day,
+              kind: kind,
+              stake: settings.stake,
+            ),
+          );
+        } else {
+          c
+            ..legs = legs
+            ..stake = settings.stake;
+        }
+      });
+    }
+  }
+
+  // --- You: your own slips, tap by tap ---
+
+  void addToSlip(String kind, int offset, MatchRecord r, String marketId) {
+    if (r.fx.started) return;
+    final m = predictionFor(r).byId(marketId);
+    if (m == null) return;
+    var c = slip('you', kind, offset);
+    if (c != null && _locked(c)) return;
+    if (c == null) {
+      c = Combo(
+        DateTime.now(),
+        [],
+        who: 'you',
+        day: dayKey(offset),
+        kind: kind,
+        stake: settings.stake,
+      );
+      combos.add(c);
+    }
+    // One bet per match in a combo; singles may have 5 bets.
+    c.legs.removeWhere(
+      (l) => l.matchId == r.fx.id && (kind != 'singles' || l.marketId == m.id),
+    );
+    if (kind == 'singles' && c.legs.length >= 5) return;
+    c.legs.add(_mkLeg(r, m));
+    changed();
+  }
+
+  void removeFromSlip(Combo c, ComboLeg l) {
+    if (records[l.matchId]?.fx.started ?? true) return;
+    c.legs.remove(l);
+    if (c.legs.isEmpty) combos.remove(c);
+    changed();
+  }
+
+  // --- Ronin: DeepSeek, once a day ---
+
+  Map<String, String> roninDays = {}; // day -> 'ok' or the error
+  String? roninInfo;
+  bool roninBusy = false;
+  String costMonth = '';
+  int tokIn = 0, tokOut = 0;
+
+  /// About what Ronin cost this month (DeepSeek prices, an estimate).
+  double get roninCost => tokIn / 1e6 * 0.28 + tokOut / 1e6 * 0.42;
+
+  /// What the two agents and you learned, as text for Ronin.
+  String lessonsText() {
+    final b = StringBuffer();
+    for (final who in players) {
+      final lost = settledLegs(who)
+          .where((x) => x.$2.won == false)
+          .toList()
+          .reversed
+          .take(6);
+      for (final (_, l) in lost) {
+        b.writeln(
+          '- ${playerName(who)} lost "${l.label}" (${l.matchName}): ${whyLost(l)}',
+        );
+      }
+    }
+    typeGap(null).forEach((g, x) {
+      if (x.$1 >= 8) {
+        b.writeln(
+          '- All players, $g: ${x.$1} bets, won ${signedPct(x.$2)} vs expected.',
+        );
+      }
+    });
+    return b.isEmpty ? 'No finished bets yet.' : b.toString();
+  }
+
+  static String playerName(String who) =>
+      {'ronin': 'Ronin', 'atlas': 'Atlas', 'you': 'You'}[who] ?? who;
+
+  Future<void> roninDecide({bool force = false}) async {
+    if (roninBusy || settings.deepseekKey.isEmpty) return;
+    final days = [
+      for (final d in [0, 1])
+        if (force || roninDays[dayKey(d)] != 'ok') d,
+    ];
+    if (days.isEmpty) return;
+    roninBusy = true;
+    notifyListeners();
+    try {
+      for (final d in days) {
+        await _roninDay(d);
+      }
+      roninInfo = null;
+    } on ApiError catch (e) {
+      roninInfo = e.message;
+      for (final d in days) {
+        roninDays[dayKey(d)] = e.message;
+      }
+    } catch (e) {
+      roninInfo = 'Ronin could not decide: $e';
+    }
+    roninBusy = false;
+    changed();
+  }
+
+  Future<void> _roninDay(int d) async {
+    final day = dayKey(d);
+    final (lo, hi) = rangeFor('ronin');
+    final cands = <String, (MatchRecord, Market)>{};
+    final lines = StringBuffer();
+    final per = <int, int>{};
+    for (final r in matchesOn(d)) {
+      if (r.fx.started) continue;
+      final prices = pricesOf(r), fair = fairChances(prices);
+      final opts = predictionFor(r).markets.where((m) {
+        if (!m.auto) return false;
+        final o = prices[m.id] ?? m.fairOdds;
+        return o >= lo && o <= max(hi, settings.rocketMax) && m.p >= 0.35;
+      }).toList()..sort((a, b) => b.p.compareTo(a.p));
+      if (opts.isEmpty) continue;
+      final dg = danger(r);
+      lines.writeln(
+        '\n## ${r.fx.home} – ${r.fx.away} (${r.fx.compName}) · xG ${r.lh.toStringAsFixed(2)}-${r.la.toStringAsFixed(2)}'
+        '${dg.level > 0 ? ' · DANGER: ${dg.text}' : ''}'
+        '${(_sample[r.fx.id] ?? 99) < 6 ? ' · little data' : ''}'
+        '${r.note.isNotEmpty ? ' · OWNER NOTE (${r.noteOk == true ? 'checked in news' : 'not confirmed'}): ${r.note}' : ''}',
+      );
+      for (final m in opts.take(9)) {
+        final id = 'c${cands.length + 1}';
+        cands[id] = (r, m);
+        per[r.fx.id] = (per[r.fx.id] ?? 0) + 1;
+        final o = prices[m.id];
+        final mk = fair[m.id];
+        lines.writeln(
+          '$id | ${m.label} | our ${pct(m.p)}${mk == null ? '' : ' | bookmaker ${pct(mk)}'} | odds ${o == null ? '≈${m.fairOdds.toStringAsFixed(2)} (estimated)' : o.toStringAsFixed(2)}',
+        );
+      }
+    }
+    if (cands.isEmpty) {
+      roninDays[day] = 'ok';
+      return;
+    }
+    final prompt =
+        '''
+You are Ronin, a football betting agent in a challenge against Atlas (pure math) and the owner. You decide alone.
+Day: $day. Odds rule: each bet between ${lo.toStringAsFixed(2)} and ${hi.toStringAsFixed(2)}, except Rocket bets (up to ${settings.rocketMax.toStringAsFixed(2)}).
+Make 4 slips from the candidate ids below:
+- shield: 2-3 bets, the safest you can find (different matches).
+- power: 2-3 bets, your best idea of the day (different matches).
+- singles: 1-5 single bets you really believe in. Fewer is better than weak bets.
+- rocket: 3-6 bets (different matches), total odds 10 or more.
+Avoid DANGER games and bets where our chance is far above the bookmaker's. Use your football knowledge and feeling too, but explain.
+Lessons from finished bets (learn from your own and the others' mistakes):
+${lessonsText()}
+Candidates:
+$lines
+Answer ONLY with JSON like {"shield":["c1","c5"],"power":["c2","c9"],"singles":["c3"],"rocket":["c4","c7","c8","c11"],"why":{"shield":"...","power":"...","singles":"...","rocket":"..."}}''';
+    final text = await DeepSeek(settings.deepseekKey).chat([
+      {'role': 'user', 'content': prompt},
+    ]);
+    final month = day.substring(0, 7);
+    if (costMonth != month) {
+      costMonth = month;
+      tokIn = tokOut = 0;
+    }
+    tokIn += DeepSeek.lastIn;
+    tokOut += DeepSeek.lastOut;
+    final s = text.indexOf('{'), e = text.lastIndexOf('}');
+    if (s < 0 || e <= s) throw ApiError('Ronin answered without a decision.');
+    final j = jsonDecode(text.substring(s, e + 1)) as Map<String, dynamic>;
+    final why = (j['why'] as Map?) ?? const {};
+    for (final kind in slipKinds) {
+      final old = slip('ronin', kind, d);
+      if (old != null && _locked(old)) continue;
+      final legs = <ComboLeg>[];
+      final used = <int>{};
+      for (final id in (j[kind] as List? ?? const [])) {
+        final x = cands['$id'];
+        if (x == null) continue;
+        final (r, m) = x;
+        final o = pricesOf(r)[m.id] ?? m.fairOdds;
+        if (kind != 'rocket' && (o < lo - 0.001 || o > hi + 0.001)) continue;
+        if (kind != 'singles' && used.contains(r.fx.id)) continue;
+        used.add(r.fx.id);
+        legs.add(_mkLeg(r, m));
+      }
+      final cap = kind == 'singles' ? 5 : (kind == 'rocket' ? 6 : 3);
+      if (legs.length > cap) legs.removeRange(cap, legs.length);
+      if (old != null) combos.remove(old);
+      if (legs.isEmpty) continue;
+      combos.add(
+        Combo(
+          DateTime.now(),
+          legs,
+          who: 'ronin',
+          day: day,
+          kind: kind,
+          stake: settings.stake,
+          note: why[kind]?.toString(),
+        ),
+      );
+    }
+    roninDays[day] = 'ok';
+  }
+
+  // --- Scores ---
+
+  /// Profit, money staked, slips won and slips settled for a player
+  /// (and a slip kind).
+  (double, double, int, int) money(String who, {String? kind, int? days}) {
+    var p = 0.0, st = 0.0, w = 0, n = 0;
+    final from = days == null ? null : dayKey(-days);
+    for (final c in slips) {
+      if (c.who != who || (kind != null && c.kind != kind)) continue;
+      if (from != null && c.day.compareTo(from) < 0) continue;
+      final pr = c.profit;
+      if (pr == null) continue;
+      p += pr;
+      st += c.staked;
+      if (c.singles) {
+        w += c.legs.where((l) => l.won == true).length;
+        n += c.legs.where((l) => l.won != null).length;
+      } else {
+        if (c.won == true) w++;
+        if (c.won != null) n++;
+      }
+    }
+    return (p, st, w, n);
+  }
+
+  /// Profit per day for the graph (cumulative), last [days] days.
+  List<double> profitLine(String who, int days) {
+    var run = 0.0;
+    final out = <double>[];
+    for (var i = -days + 1; i <= 0; i++) {
+      final k = dayKey(i);
+      for (final c in slips) {
+        if (c.who == who && c.day == k) run += c.profit ?? 0;
+      }
+      out.add(run);
+    }
+    return out;
+  }
+
+  /// What a player said (average chance) and how often it really won.
+  (double, double, int) honesty(String who) {
+    final legs = settledLegs(who);
+    if (legs.isEmpty) return (0, 0, 0);
+    final said = legs.fold(0.0, (s, x) => s + x.$2.prob) / legs.length;
+    final won = legs.where((x) => x.$2.won!).length / legs.length;
+    return (said, won, legs.length);
+  }
+
+  /// Last results, newest last: true = won.
+  List<bool> form(String who, {int n = 7}) {
+    final l = settledLegs(who).map((x) => x.$2.won!).toList();
+    return l.length <= n ? l : l.sublist(l.length - n);
+  }
+
+  // --- Notes for the agents ---
+
+  static final _missWords = RegExp(
+    r'\b(out|injur\w*|miss\w*|absent|suspend\w*|ruled out|doubt\w*|rest\w*|bench\w*|not play\w*|flu|ill)\b',
+    caseSensitive: false,
+  );
+
+  /// Saves a note and checks it in the news headlines.
+  void setNote(MatchRecord r, String text) {
+    r.note = text.trim();
+    r.noteOk = r.note.isEmpty ? null : _checkNote(r);
+    _compute(r);
+    changed();
+  }
+
+  bool _checkNote(MatchRecord r) {
+    final words = RegExp(r"[A-Za-zÀ-ÿ']{4,}")
+        .allMatches(r.note)
+        .map((m) => m.group(0)!.toLowerCase())
+        .where(
+          (w) => !{
+            'injured',
+            'injury',
+            'will',
+            'play',
+            'with',
+            'that',
+            'this',
+            'game',
+            'match',
+            'from',
+            'training',
+            'today',
+            'tomorrow',
+          }.contains(w),
+        )
+        .toSet();
+    for (final n in newsFor(news, r.fx.home, r.fx.away)) {
+      final t = '${n.title} ${n.desc}'.toLowerCase();
+      if (words.any(t.contains) && _missWords.hasMatch(t)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// A checked note about a missing player lowers that team's attack.
+  double noteFactor(MatchRecord r, bool home) {
+    if (r.noteOk != true || !_missWords.hasMatch(r.note)) return 1;
+    final t = r.note.toLowerCase();
+    final h = nameWordsHit(t, r.fx.home), a = nameWordsHit(t, r.fx.away);
+    if (h == a) return 1; // team unclear
+    return (home ? h : a) ? 0.9 : 1;
+  }
+
+  static bool nameWordsHit(String text, String team) => team
+      .toLowerCase()
+      .split(RegExp(r'[\s.\-]+'))
+      .where((w) => w.length >= 3 && !{'fc', 'afc', 'club'}.contains(w))
+      .any(text.contains);
 
   // ---------- Odds Lab ----------
 

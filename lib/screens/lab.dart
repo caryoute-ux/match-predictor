@@ -1,810 +1,684 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 
-import '../apifootball.dart';
 import '../insight.dart';
 import '../main.dart';
 import '../markets.dart';
+import '../model.dart';
 import '../models.dart';
 import '../store.dart';
 import '../widgets.dart';
 
-/// Pure math on the odds: the combo challenge, danger warnings and the
-/// history of which odds win.
-class LabScreen extends StatefulWidget {
+/// Lab: numbers and graphs only.
+class LabScreen extends StatelessWidget {
   const LabScreen({super.key});
-  @override
-  State<LabScreen> createState() => _LabScreenState();
-}
-
-class _LabScreenState extends State<LabScreen> {
-  int day = 0;
-  bool own = false; // graph: our bets instead of old seasons
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: app,
-      builder: (context, _) {
-        final old = app.oldStudy;
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Odds Lab'),
-            actions: [
-              IconButton(
-                onPressed: app.oldLoading
-                    ? null
-                    : () => app.loadOld(force: true),
-                icon: const Icon(Icons.refresh),
-                tooltip: 'Study the newest results',
-              ),
-              settingsButton(context),
-            ],
-          ),
-          body: ListView(
-            key: const Key('lab:list'),
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: [
-              Hint(
-                app.oldLoading
-                    ? 'Studying old seasons… this takes a minute the first time.'
-                    : (old == null
-                          ? (app.oldInfo ?? 'Old seasons are not studied yet.')
-                          : 'Pure math on the odds. Studied ${old.matches} matches${old.at == null ? '' : ', updated ${fmtDate(old.at!.toUtc())} ${fmtTime(old.at!.toUtc())}'}.'),
-              ),
-              Row(
-                children: [
-                  for (final d in [0, 1])
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(dayName(d)),
-                        selected: day == d,
-                        onSelected: (_) => setState(() => day = d),
-                      ),
-                    ),
-                ],
-              ),
-              Heading('Dangerous games'),
-              ..._danger(),
-              Heading('Combo challenge'),
-              const Hint(
-                'The chance of each combo, by pure math, step by step. The best chance wins the challenge.',
-              ),
-              ..._challenge(old),
-              Heading('Our bets: what wins, what loses'),
-              ..._byType(),
-              Heading('Which odds win most?'),
-              Wrap(
-                spacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: const Text('Old seasons'),
-                    selected: !own,
-                    onSelected: (_) => setState(() => own = false),
-                  ),
-                  ChoiceChip(
-                    label: const Text('Our bets'),
-                    selected: own,
-                    onSelected: (_) => setState(() => own = true),
-                  ),
-                ],
-              ),
-              _graph(own ? app.ownBands() : (old?.bands ?? newBands())),
-              const Hint(
-                'Grey = what the bookmaker\'s odds say. Green = how often these odds really won. Red = they lost more than the odds say.',
-              ),
-              ..._bestZone(own ? app.ownBands() : (old?.bands ?? newBands())),
-              Heading('Risk: why small odds lose'),
-              ..._whyLose(old),
-              Heading('Missing players and second team'),
-              const Hint(
-                'When a key player is out or the coach rests players, the expected goals change, and every chance moves with them.',
-              ),
-              ..._missing(),
-              Heading('European cups'),
-              const Hint(
-                'How Europa League and Conference League games ended, from 2023 to today. These old games have no odds, so they are not in the odds graph.',
-              ),
-              ..._cups(),
-              Heading('The agent\'s rule'),
-              const InfoBox(
-                color: ourPurple,
-                child: Text(
-                  '1. Bet only with value: our chance × odds − 1 above 0.\n'
-                  '2. Stake: a quarter of Kelly, 5% of your money at most.\n'
-                  '3. No small odds in a HIGH-risk game.\n'
-                  '4. Combos: 3 bets at most, each 74% or more.\n'
-                  '5. Trust each bet type as much as its results show.',
-                ),
-              ),
-              Heading('The laws we use'),
-              for (final (t, d) in const [
-                ('Chance from odds', 'chance = 1 ÷ odds. Odds 1.60 → 62.5%.'),
-                (
-                  'Remove the cut',
-                  'Divide each chance by the total of the market. Then they add up to 100%.',
-                ),
-                (
-                  'Value',
-                  'value = our chance × odds − 1. Above 0 is a good price.',
-                ),
-                (
-                  'Combos',
-                  'Chances multiply: 75% × 75% × 75% = 42%. The bookmaker\'s cut multiplies too.',
-                ),
-                (
-                  'Safe stake',
-                  'A quarter of the Kelly stake: (chance × odds − 1) ÷ (odds − 1) ÷ 4. No value = no stake.',
-                ),
-                (
-                  'Big numbers',
-                  'With 20 bets, luck decides. A line is only true after 100+ bets.',
-                ),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        t,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      Hint(d),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  /// Our bets: win % by bet type, for Utayac, you and the agent.
-  List<Widget> _byType() {
-    final n = <String, List<int>>{}, w = <String, List<int>>{};
-    for (final r in app.records.values) {
-      final sets = [
-        r.app,
-        r.picks,
-        [?r.best],
-      ];
-      for (int i = 0; i < 3; i++) {
-        for (final b in sets[i]) {
-          if (b.won == null) continue;
-          final g = groupOf(b.marketId);
-          (n[g] ??= [0, 0, 0])[i]++;
-          if (b.won!) (w[g] ??= [0, 0, 0])[i]++;
-          w[g] ??= [0, 0, 0];
-        }
-      }
-    }
-    if (n.isEmpty) {
-      return const [
-        Hint('No finished bets yet. This fills up after your first results.'),
-      ];
-    }
-    double rate(String g) {
-      final t = n[g]!.fold(0, (s, x) => s + x);
-      return t == 0 ? 0 : w[g]!.fold(0, (s, x) => s + x) / t;
-    }
-
-    final gs = n.keys.toList()..sort((a, b) => rate(b).compareTo(rate(a)));
-    final small = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
-    String cell(String g, int i) =>
-        n[g]![i] == 0 ? '–' : '${w[g]![i]}/${n[g]![i]}';
-    return [
-      Table(
-        columnWidths: const {0: FlexColumnWidth(3)},
-        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-        children: [
-          TableRow(
-            children: [
-              Text('Bet type', style: small),
-              Text('Utayac', style: small.copyWith(color: hot)),
-              Text('You', style: small.copyWith(color: youBlue)),
-              Text('Agent', style: small.copyWith(color: ourPurple)),
-              Text('All', style: small),
-            ],
-          ),
-          for (final g in gs)
-            TableRow(
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: Theme.of(context).dividerColor),
-                ),
-              ),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 7),
-                  child: Text(g),
-                ),
-                Text(cell(g, 0)),
-                Text(cell(g, 1)),
-                Text(cell(g, 2)),
-                Text(
-                  pct(rate(g)),
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: rate(g) >= 0.6
-                        ? pitch
-                        : (rate(g) < 0.45 ? Colors.red : null),
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
-      InfoBox(
-        color: pitch,
-        child: Text(
-          'We win most with ${gs.first} (${pct(rate(gs.first))}).'
-          '${gs.length > 1 ? ' We lose most with ${gs.last} (${pct(rate(gs.last))}).' : ''}'
-          '${n.values.fold(0, (s, x) => s + x[0] + x[1] + x[2]) < 60 ? ' Still few bets: this can be luck.' : ''}',
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(
+          title: const Text('Lab'),
+          actions: [settingsButton(context)],
         ),
-      ),
-    ];
-  }
-
-  /// Why small odds lose: every factor the lab measured, ranked by how
-  /// much it hurts favourites. Only factors with 40 games or more.
-  List<Widget> _whyLose(OldStudy? old) {
-    if (old == null || old.fx['all']!.n == 0) {
-      return const [Hint('Waiting for the old seasons to be studied.')];
-    }
-    final all = old.fx['all']!;
-    final rows = [
-      for (final k in riskFactors.keys)
-        if (factorGap(old.fx[k]) != null)
-          (k, old.fx[k]!, factorGap(old.fx[k])!),
-    ]..sort((a, b) => b.$3.compareTo(a.$3));
-    return [
-      Hint(
-        'Favourites at odds 1.50 or less: ${all.n} games. They won ${pct(all.winRate)}; the odds said ${pct(all.saidRate)}. Below, each situation the lab found, the most dangerous first.',
-      ),
-      for (final (k, b, gap) in rows)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(child: Text(riskFactors[k]!)),
-                  Text(
-                    pct(b.winRate),
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 16,
-                      color: gap >= 0.025 ? Colors.red : pitch,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              PctBar(b.winRate, color: gap >= 0.025 ? Colors.red : pitch),
-              Hint(
-                '${b.n} games · the odds said ${pct(b.saidRate)} · ${gap >= 0.025 ? 'lose ${(gap * 100).toStringAsFixed(1)} points more than the odds say: a warning' : (gap <= -0.025 ? 'win more than the odds say' : 'no real difference')}',
-              ),
-            ],
-          ),
-        ),
-      const InfoBox(
-        child: Text(
-          'Risk management: the lab adds a factor to the warnings only when old seasons show it really hurts favourites (40+ games and 2.5 points or more). New data can add or remove factors by itself.',
-        ),
-      ),
-    ];
-  }
-
-  /// Missing players and second team: chances before and after.
-  List<Widget> _missing() {
-    final ms = app.matchesOn(day).where((r) => !r.fx.finished).toList();
-    final st = app.missingStudy;
-    final out = <Widget>[];
-    for (final r in ms) {
-      final e = app.missingEffect(r);
-      if (e == null) continue;
-      final b = e.before, a = e.after;
-      String line(String l, double x, double y) => '$l: ${pct(x)} → ${pct(y)}';
-      out.add(
-        Card(
-          margin: const EdgeInsets.only(top: 8),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${r.fx.home} – ${r.fx.away}',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
-                ),
-                for (final w in e.why) Hint(w),
-                const SizedBox(height: 4),
-                Text(line('${r.fx.home} wins', b.home, a.home)),
-                Text(line('${r.fx.away} wins', b.away, a.away)),
-                Text(
-                  line(
-                    'Over 2.5 goals',
-                    b.byId('O2.5')?.p ?? 0,
-                    a.byId('O2.5')?.p ?? 0,
-                  ),
-                ),
-                Text(line('Both teams score', b.btts, a.btts)),
-                Hint(
-                  'Expected goals ${b.lh.toStringAsFixed(2)}–${b.la.toStringAsFixed(2)} → ${a.lh.toStringAsFixed(2)}–${a.la.toStringAsFixed(2)}',
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-    if (out.isEmpty) {
-      out.add(
-        Hint(
-          app.settings.afKey.isEmpty
-              ? 'No missing players known. Add your API-Football key in Settings, or tell Utayac (for example "Mbappé will not play").'
-              : 'No missing key player or second team found for this day.',
-        ),
-      );
-    }
-    if (st != null && st.games > 0) {
-      out.add(const SizedBox(height: 8));
-      out.add(
-        Text(
-          'What old games say (${st.games} team games, ${st.seasons} season${st.seasons > 1 ? 's' : ''}):',
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-      );
-      for (int i = 0; i < 4; i++) {
-        out.add(
-          Hint(
-            '${MissingStudy.labels[i]}: goals ×${st.ratio(i).toStringAsFixed(2)}${st.n[i] < 15 ? ' (few games, careful guess)' : ' (${st.n[i]} games)'}',
-          ),
-        );
-      }
-    }
-    return out;
-  }
-
-  List<Widget> _danger() {
-    final ms = app.matchesOn(day).where((r) => !r.fx.finished).toList();
-    final list = [
-      for (final r in ms)
-        if (app.danger(r).level > 0) (r, app.danger(r)),
-    ]..sort((a, b) => b.$2.level.compareTo(a.$2.level));
-    if (list.isEmpty) {
-      return [
-        const InfoBox(
-          color: pitch,
-          child: Text('No dangerous game found on this day.'),
-        ),
-      ];
-    }
-    return [
-      for (final (r, d) in list)
-        InfoBox(
-          color: d.high ? Colors.red : hot,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '⚠ ${r.fx.home} – ${r.fx.away} · risk ${d.label}',
-                style: const TextStyle(fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 2),
-              if (d.signals.isEmpty)
-                Text(d.text)
-              else
-                for (final (t, src) in d.signals)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 3),
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          TextSpan(text: '• $t '),
-                          TextSpan(
-                            text: '($src)',
-                            style: const TextStyle(fontStyle: FontStyle.italic),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-            ],
-          ),
-        ),
-      const Hint(
-        'The lab mixes many signals: the table, the calendar, form, missing players (API-Football), the news, odds going the wrong way, and every situation that made favourites lose in old seasons. It cannot know if a game is "sold"; it only sees when a team has less reason or less power to win.',
-      ),
-    ];
-  }
-
-  List<Widget> _challenge(OldStudy? old) {
-    const three = ['you', 'utayac', 'agent'];
-    final all = {for (final w in three) w: app.comboFor(w, day)};
-    final chances = {
-      for (final e in all.entries)
-        if (e.value != null)
-          e.key: ComboMath([
-            for (final l in e.value!.legs)
-              Leg(l.matchName, l.label, l.prob, l.odds),
-          ]).chance,
-    };
-    final best = chances.isEmpty
-        ? null
-        : chances.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
-    return [for (final w in three) _comboMath(w, all[w], w == best, old)];
-  }
-
-  Widget _comboMath(String who, Combo? c, bool best, OldStudy? old) {
-    final col = playerColor(who);
-    final (won, done) = app.comboRecord(who);
-    final legs = c?.legs ?? const <ComboLeg>[];
-    final m = ComboMath([
-      for (final l in legs) Leg(l.matchName, l.label, l.prob, l.odds),
-    ]);
-    final warns = _warnings(legs, old);
-    final small = TextStyle(fontSize: 12.5, color: Theme.of(context).hintColor);
-    return Card(
-      margin: const EdgeInsets.only(top: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: col.withValues(alpha: 0.6)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
           children: [
-            Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    players[who]!,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: col,
-                    ),
-                  ),
-                ),
-                if (best) ...[
-                  const SizedBox(width: 8),
-                  Tag(
-                    'best chance',
-                    bg: pitch.withValues(alpha: 0.15),
-                    fg: pitch,
-                  ),
-                ],
-                const Spacer(),
-                Text(
-                  legs.isEmpty ? '–' : pct(m.chance),
-                  style: const TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            PctBar(legs.isEmpty ? 0 : m.chance, color: col, height: 10),
-            Hint('Combos won so far: $won of $done'),
-            if (legs.isEmpty)
-              const Hint('No combo yet for this day. Make it in Bets → Combo.')
-            else ...[
-              const SizedBox(height: 6),
-              // Each bet: our chance, the odds, and what the odds say.
-              Table(
-                columnWidths: const {
-                  0: FlexColumnWidth(3),
-                  1: FixedColumnWidth(52),
-                  2: FixedColumnWidth(48),
-                  3: FixedColumnWidth(56),
-                  4: FixedColumnWidth(52),
-                },
-                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                children: [
-                  TableRow(
-                    children: [
-                      Text('Bet', style: small),
-                      Text('Chance', style: small),
-                      Text('Odds', style: small),
-                      Text('Odds say', style: small),
-                      Text('Value', style: small),
-                    ],
-                  ),
-                  for (final l in legs)
-                    TableRow(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          top: BorderSide(
-                            color: Theme.of(context).dividerColor,
-                          ),
-                        ),
-                      ),
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Text(
-                            '${l.label}\n${l.matchName}',
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                        ),
-                        Text(
-                          pct(l.prob),
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        Text(oddsText(l.odds, l.prob)),
-                        Text(l.odds == null ? '–' : pct(1 / l.odds!)),
-                        Text(
-                          l.odds == null
-                              ? '–'
-                              : signedPctText(l.prob * l.odds! - 1),
-                          style: TextStyle(
-                            color: l.odds == null
-                                ? null
-                                : (l.prob * l.odds! >= 1 ? pitch : Colors.red),
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'Step by step',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              if (m.steps.isEmpty)
-                Hint('One bet only: ${pct(m.chance)}.')
-              else
-                for (final s in m.steps)
-                  Text(s, style: const TextStyle(fontSize: 15)),
-              const Divider(height: 20),
-              Wrap(
-                spacing: 18,
-                runSpacing: 8,
-                children: [
-                  _fig('Chance to win', pct(m.chance)),
-                  _fig('Total odds', m.odds.toStringAsFixed(2)),
-                  _fig('Fair odds', m.fairOdds.toStringAsFixed(2)),
-                  _fig('Odds say', pct(m.bookChance)),
-                  _fig('Value', signedPctText(m.value)),
-                  _fig('Lost by one bet', pct(_oneOff(legs))),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                m.value >= 0
-                    ? 'The price is good: the bookmaker pays more than the chance needs.'
-                    : 'The bookmaker pays ${m.odds.toStringAsFixed(2)}, but a fair price is ${m.fairOdds.toStringAsFixed(2)}. It keeps the difference.',
-              ),
-              InfoBox(
-                color: m.stake > 0 ? pitch : hot,
-                child: Text(
-                  m.stake > 0
-                      ? 'Safe stake: at most ${(m.stake * 100).toStringAsFixed(1)}% of your betting money on this combo.'
-                      : 'Risk management: no value here, so the math says no stake, or only a very small one for fun.',
-                ),
-              ),
-              for (final w in warns)
-                InfoBox(color: Colors.red, child: Text('⚠ $w')),
-              if (warns.isEmpty)
-                const InfoBox(color: pitch, child: Text('✓ No risk warning.')),
-            ],
+            _profit(),
+            _oddsZones(),
+            _types(),
+            _honesty(),
+            _movement(),
+            _smallOdds(),
+            _alerts(),
           ],
         ),
       ),
     );
   }
 
-  /// The chance that exactly one bet loses: the painful near miss.
-  double _oneOff(List<ComboLeg> legs) {
-    double s = 0;
-    for (int i = 0; i < legs.length; i++) {
-      var p = 1 - legs[i].prob;
-      for (int j = 0; j < legs.length; j++) {
-        if (j != i) p *= legs[j].prob;
-      }
-      s += p;
-    }
-    return s;
-  }
+  static Widget _card(String title, List<Widget> children, {String? tag}) =>
+      Card(
+        margin: const EdgeInsets.only(bottom: 10),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  if (tag != null)
+                    Text(
+                      tag,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white54,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ...children,
+            ],
+          ),
+        ),
+      );
 
-  Widget _fig(String l, String v) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Hint(l),
-      Text(
-        v,
-        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-      ),
-    ],
+  static Widget _note(String t) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Text(
+      t,
+      style: const TextStyle(fontSize: 12.5, color: Colors.white54),
+    ),
   );
 
-  /// Risk warnings for the bets of a combo.
-  List<String> _warnings(List<ComboLeg> legs, OldStudy? old) {
-    final out = <String>[];
-    final noNeed = old?.sit[situations[4]];
-    for (final l in legs) {
-      final r = app.records[l.matchId];
-      if (r == null || r.fx.finished) continue;
-      final d = app.danger(r);
-      final o = l.odds ?? 1 / l.prob;
-      if (d.high && o <= 1.4) {
-        out.add(
-          '${l.matchName}: odds ${o.toStringAsFixed(2)} look safe, but this game is dangerous. '
-          '${noNeed != null && noNeed.n >= 20 ? 'In old seasons, favourites that did not need the game won only ${pct(noNeed.winRate)}, while the odds said ${pct(noNeed.saidRate)}.' : 'Small odds lose much more often in games like this.'}',
-        );
-      } else if (d.level > 0) {
-        out.add('${l.matchName}: risky game. ${d.text}');
+  static Widget _legend(List<(String, Color)> items) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Wrap(
+      spacing: 12,
+      runSpacing: 4,
+      children: [
+        for (final (t, c) in items)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(width: 12, height: 4, color: c),
+              const SizedBox(width: 5),
+              Text(t, style: const TextStyle(fontSize: 12)),
+            ],
+          ),
+      ],
+    ),
+  );
+
+  // 1. Profit over time.
+  Widget _profit() {
+    const n = 14;
+    final lines = {for (final p in AppState.players) p: app.profitLine(p, n)};
+    final any = app.slips.any((c) => c.profit != null);
+    final labels = [
+      for (int i = -n + 1; i <= 0; i++) app.dayKey(i).substring(8),
+    ];
+    return _card('📈 Profit over time', tag: 'real money, 14 days', [
+      if (!any)
+        _note('The graph starts when the first slips are finished.')
+      else ...[
+        SizedBox(
+          height: 170,
+          child: CustomPaint(
+            size: Size.infinite,
+            painter: LineChart(
+              [
+                for (final p in AppState.players)
+                  (lines[p]!, playerColor(p), false),
+              ],
+              labels,
+              unit: '\$',
+              zero: true,
+            ),
+          ),
+        ),
+        _legend([
+          for (final p in AppState.players)
+            ('${players[p]} ${money(lines[p]!.last)}', playerColor(p)),
+        ]),
+      ],
+    ]);
+  }
+
+  // 2. Which odds win.
+  Widget _oddsZones() {
+    final os = app.oldStudy;
+    final bands = os?.bands ?? newBands();
+    final dots = <String, List<double?>>{};
+    for (final p in AppState.players) {
+      final own = newBands();
+      for (final (_, l) in app.settledLegs(p)) {
+        final b = bandOf(own, Combo.legOdds(l));
+        if (b == null) continue;
+        b.n++;
+        if (l.won!) b.won++;
       }
-      if (l.prob < 0.5) {
-        out.add(
-          '${l.label}: only ${pct(l.prob)} chance. Too weak for a combo.',
-        );
-      }
-      if (l.odds != null && l.prob * l.odds! - 1 < -0.08) {
-        out.add(
-          '${l.label}: bad price. The odds pay much less than the chance needs.',
-        );
-      }
+      dots[p] = [for (final b in own) b.n >= 3 ? b.winRate : null];
     }
-    if (legs.length > 4) {
-      out.add(
-        '${legs.length} bets is too many. Each bet makes the combo harder to win.',
-      );
+    return _card('🎯 Which odds win?', [
+      if (os == null)
+        _note('Old seasons are still loading. Open Settings → Odds Lab data.')
+      else ...[
+        SizedBox(
+          height: 180,
+          child: CustomPaint(
+            size: Size.infinite,
+            painter: ZoneChart(
+              [for (final b in bands) (b.label, b.saidRate, b.winRate)],
+              {for (final p in AppState.players) playerColor(p): dots[p]!},
+            ),
+          ),
+        ),
+        _legend([
+          ('Bookmaker says', Colors.white24),
+          ('Really won (old seasons)', pitch),
+          for (final p in AppState.players) ('● ${players[p]}', playerColor(p)),
+        ]),
+        _note(
+          '${os.matches} old games. A dot above the orange bar means that player beats the bookmaker in that zone (3 bets or more).',
+        ),
+      ],
+    ]);
+  }
+
+  // 3. Which picks win, for each player.
+  Widget _types() {
+    final gaps = {for (final p in AppState.players) p: _rates(p)};
+    final groups = {for (final g in gaps.values) ...g.keys}.toList()
+      ..sort((a, b) => betGroups.indexOf(a).compareTo(betGroups.indexOf(b)));
+    return _card('📊 Which picks win, for each player', [
+      if (groups.isEmpty)
+        _note('Starts with the first finished bets.')
+      else
+        Table(
+          columnWidths: const {0: FlexColumnWidth(1.5)},
+          defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+          children: [
+            TableRow(
+              children: [
+                const Text(
+                  'Pick type',
+                  style: TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+                for (final p in AppState.players)
+                  Text(
+                    players[p]!,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: playerColor(p)),
+                  ),
+              ],
+            ),
+            for (final g in groups)
+              TableRow(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    child: Text(g, style: const TextStyle(fontSize: 13)),
+                  ),
+                  for (final p in AppState.players) _rateCell(gaps[p]![g], p),
+                ],
+              ),
+          ],
+        ),
+    ]);
+  }
+
+  static Map<String, (int, int)> _rates(String who) {
+    final out = <String, (int, int)>{};
+    for (final (_, l) in app.settledLegs(who)) {
+      final g = groupOf(l.marketId);
+      final x = out[g] ?? (0, 0);
+      out[g] = (x.$1 + (l.won! ? 1 : 0), x.$2 + 1);
     }
     return out;
   }
 
-  Widget _graph(List<Band> bands) {
-    final has = bands.any((b) => b.n > 0);
-    if (!has) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Hint('No data yet for this graph.'),
+  static Widget _rateCell((int, int)? x, String p) {
+    if (x == null) {
+      return const Text(
+        '–',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: Colors.white38),
       );
     }
-    return SizedBox(
-      height: 210,
-      child: Padding(
-        padding: const EdgeInsets.only(top: 22),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+    final r = x.$1 / x.$2;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 5),
+      child: Column(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: r,
+              minHeight: 6,
+              color: playerColor(p),
+              backgroundColor: card2,
+            ),
+          ),
+          Text(
+            '${pct(r)} (${x.$2})',
+            style: TextStyle(
+              fontSize: 11,
+              color: r >= 0.65
+                  ? Colors.greenAccent
+                  : (r < 0.5 ? Colors.redAccent : null),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 4. Honesty check: what each agent said against what really won.
+  Widget _honesty() {
+    const cuts = [0.5, 0.6, 0.7, 0.8, 0.9, 1.01];
+    final labels = ['50%', '60%', '70%', '80%', '90%'];
+    final series = <(List<double>, Color, bool)>[
+      ([0.55, 0.65, 0.75, 0.85, 0.95], Colors.white38, true),
+    ];
+    var enough = false;
+    for (final p in ['ronin', 'atlas']) {
+      final won = List.filled(5, 0), n = List.filled(5, 0);
+      for (final (_, l) in app.settledLegs(p)) {
+        for (int i = 0; i < 5; i++) {
+          if (l.prob >= cuts[i] && l.prob < cuts[i + 1]) {
+            n[i]++;
+            if (l.won!) won[i]++;
+          }
+        }
+      }
+      if (n.where((x) => x >= 3).length >= 2) {
+        enough = true;
+        series.add((
+          [
+            for (int i = 0; i < 5; i++)
+              n[i] >= 3 ? won[i] / n[i] : 0.55 + i * 0.1,
+          ],
+          playerColor(p),
+          false,
+        ));
+      }
+    }
+    return _card('🧭 Honesty check', tag: 'said vs won', [
+      if (!enough)
+        _note('Needs a few finished bets in each chance zone.')
+      else ...[
+        SizedBox(
+          height: 160,
+          child: CustomPaint(
+            size: Size.infinite,
+            painter: LineChart(
+              [
+                for (final s in series)
+                  (s.$1.map((v) => v * 100).toList(), s.$2, s.$3),
+              ],
+              labels,
+              unit: '%',
+            ),
+          ),
+        ),
+        _legend([
+          ('Perfect', Colors.white38),
+          ('Ronin', playerColor('ronin')),
+          ('Atlas', playerColor('atlas')),
+        ]),
+        _note(
+          'Bottom: the chance the agent gave. Line: how often those bets really won. Under the grey line = too sure.',
+        ),
+      ],
+    ]);
+  }
+
+  // 5. Odds movement today.
+  Widget _movement() {
+    final moves = <(String, String, double, double)>[];
+    for (final r in [...app.matchesOn(0), ...app.matchesOn(1)]) {
+      if (r.fx.started) continue;
+      final p = app.predictionFor(r);
+      for (final e in r.quotes.entries) {
+        final q = e.value;
+        if (q.open <= 1 || (q.move).abs() < 0.04) continue;
+        moves.add((
+          '${r.fx.home} – ${r.fx.away}',
+          p.byId(e.key)?.label ?? e.key,
+          q.open,
+          q.price,
+        ));
+      }
+    }
+    moves.sort(
+      (a, b) =>
+          ((b.$4 - b.$3) / b.$3).abs().compareTo(((a.$4 - a.$3) / a.$3).abs()),
+    );
+    final top = moves.take(6).toList();
+    final big = top.isEmpty
+        ? 1.0
+        : top.map((m) => ((m.$4 - m.$3) / m.$3).abs()).reduce(max);
+    return _card('📉 Odds movement', tag: 'first seen → now', [
+      if (top.isEmpty)
+        _note('No big move yet (4% or more) for today and tomorrow.'),
+      for (final (n, l, o, p) in top) ...[
+        const SizedBox(height: 6),
+        Text(l, style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text(
+          '$n · ${o.toStringAsFixed(2)} → ${p.toStringAsFixed(2)} · ${p < o ? 'money coming in' : 'money going out'}',
+          style: const TextStyle(fontSize: 12, color: Colors.white54),
+        ),
+        const SizedBox(height: 3),
+        Row(
           children: [
-            for (final b in bands)
+            Expanded(
+              child: FractionallySizedBox(
+                alignment: Alignment.centerLeft,
+                widthFactor: (((p - o) / o).abs() / big).clamp(0.05, 1),
+                child: Container(
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: p < o ? Colors.greenAccent : Colors.redAccent,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 52,
+              child: Text(
+                '${p < o ? '▼' : '▲'} ${(((p - o) / o).abs() * 100).round()}%',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: p < o ? Colors.greenAccent : Colors.redAccent,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    ]);
+  }
+
+  // 6. Why small odds lose (flexible: any reason with 40 games or more).
+  Widget _smallOdds() {
+    final os = app.oldStudy;
+    final rows = [
+      for (final e in (os?.fx ?? const <String, Band>{}).entries)
+        if (e.key != 'all' && e.value.n >= 40)
+          (
+            riskFactors[e.key] ?? e.key,
+            e.value.winRate,
+            e.value.saidRate,
+            e.value.n,
+          ),
+    ]..sort((a, b) => (a.$2 - a.$3).compareTo(b.$2 - b.$3));
+    return _card('⚠ Why small odds lose', tag: 'favourites at 1.50 or less', [
+      if (rows.isEmpty)
+        _note('Needs old seasons: open Settings → Odds Lab data.')
+      else
+        for (final (l, won, said, n) in rows.take(6)) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(child: Text(l, style: const TextStyle(fontSize: 13))),
+              Text(
+                '${signedPct(won - said)} ($n)',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: won < said ? Colors.redAccent : Colors.greenAccent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Stack(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: won,
+                  minHeight: 7,
+                  color: won < said ? Colors.redAccent : pitch,
+                  backgroundColor: card2,
+                ),
+              ),
+              Positioned.fill(
+                child: Align(
+                  alignment: Alignment(said * 2 - 1, 0),
+                  child: Container(width: 2, height: 11, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ],
+      if (rows.isNotEmpty)
+        _note(
+          'Bar: how often the favourite really won. White mark: what the bookmaker said.',
+        ),
+    ]);
+  }
+
+  // 7. Alerts.
+  Widget _alerts() {
+    final out = <(String, String, int)>[];
+    final picked = <int, Set<String>>{};
+    for (final c in app.slips) {
+      if (c.day != app.dayKey(0) && c.day != app.dayKey(1)) continue;
+      for (final l in c.legs) {
+        picked.putIfAbsent(l.matchId, () => {}).add(c.who);
+        final r = app.records[l.matchId];
+        final q = r?.quotes[l.marketId];
+        if (r != null && !r.fx.started && q != null && q.move > 0.04) {
+          out.add((
+            '${players[c.who]}: ${l.label}',
+            '${l.matchName} · odds rising ${q.open.toStringAsFixed(2)} → ${q.price.toStringAsFixed(2)}',
+            1,
+          ));
+        }
+        if (c.kind == 'rocket' && l.odds != null && l.prob * l.odds! < 0.97) {
+          out.add((
+            '${players[c.who]}\'s Rocket: ${l.label}',
+            '${l.matchName} · no edge over the bookmaker',
+            1,
+          ));
+        }
+      }
+    }
+    for (final r in [...app.matchesOn(0), ...app.matchesOn(1)]) {
+      if (r.fx.started) continue;
+      final d = app.danger(r);
+      if (d.level == 0) continue;
+      final who = picked[r.fx.id];
+      out.add((
+        '${r.fx.home} – ${r.fx.away}',
+        '${d.text}${who == null ? '' : ' · picked by ${who.map((w) => players[w]).join(', ')}'}',
+        d.level,
+      ));
+    }
+    out.sort((a, b) => b.$3.compareTo(a.$3));
+    return _card('🚨 Alerts', [
+      if (out.isEmpty) _note('No alert for today and tomorrow.'),
+      for (final (t, s, lv) in out.take(10))
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Expanded(
                 child: Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          _bar(b.n == 0 ? 0 : b.saidRate, Colors.grey),
-                          const SizedBox(width: 2),
-                          _bar(
-                            b.n == 0 ? 0 : b.winRate,
-                            b.winRate < b.saidRate - 0.03 ? Colors.red : pitch,
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(b.label, style: const TextStyle(fontSize: 10)),
                     Text(
-                      '${b.n}',
-                      style: const TextStyle(fontSize: 10, color: Colors.grey),
+                      t,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      s,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white54,
+                      ),
                     ),
                   ],
                 ),
               ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _bar(double v, Color c) => Expanded(
-    child: LayoutBuilder(
-      builder: (context, box) => Column(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          Text(
-            v == 0 ? '' : '${(v * 100).round()}',
-            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
-          ),
-          Container(
-            height: (box.maxHeight - 16) * v.clamp(0, 1),
-            decoration: BoxDecoration(
-              color: c,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(4),
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  List<Widget> _bestZone(List<Band> bands) {
-    final good = bands
-        .where((b) => b.n >= 30 && b.winRate >= b.saidRate)
-        .toList();
-    final bad = bands
-        .where((b) => b.n >= 30 && b.winRate < b.saidRate - 0.03)
-        .toList();
-    if (good.isEmpty && bad.isEmpty) {
-      return const [Hint('Not enough bets yet to find the best odds zone.')];
-    }
-    return [
-      InfoBox(
-        color: pitch,
-        child: Text(
-          [
-            if (good.isNotEmpty)
-              'Good zone: ${good.map((b) => b.label).join(', ')}. These odds win at least as often as they say.',
-            if (bad.isNotEmpty)
-              'Careful with ${bad.map((b) => b.label).join(', ')}: they lose more than the odds say.',
-          ].join(' '),
-        ),
-      ),
-    ];
-  }
-
-  List<Widget> _cups() {
-    final st = app.cupStudy();
-    if (st.values.every((x) => x.n == 0)) {
-      return const [Hint('No cup games yet.')];
-    }
-    return [
-      for (final e in st.entries)
-        if (e.value.n > 0)
-          InfoBox(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${leagueCodes[e.key]} · ${e.value.n} games',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+              Text(
+                lv >= 2 ? 'High' : 'Medium',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: lv >= 2 ? Colors.redAccent : hot,
                 ),
-                const SizedBox(height: 6),
-                for (final (l, v) in [
-                  ('Home win', e.value.share(e.value.home)),
-                  ('Draw', e.value.share(e.value.draw)),
-                  ('Away win', e.value.share(e.value.away)),
-                  ('Both teams score', e.value.share(e.value.btts)),
-                  ('Over 1.5 goals', e.value.share(e.value.o15)),
-                  ('Over 2.5 goals', e.value.share(e.value.o25)),
-                  ('Goal in each half', e.value.eachHalfShare),
-                  ('Goals in the first half', e.value.firstHalfShare),
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Row(
-                      children: [
-                        Expanded(child: Text(l)),
-                        Text(
-                          pct(v),
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
+              ),
+            ],
           ),
-    ];
+        ),
+    ]);
   }
 }
 
-String signedPctText(double v) =>
-    '${v >= 0 ? '+' : '−'}${(v.abs() * 100).round()}%';
+/// Lines over days (or zones). Each series: values, colour, dashed.
+class LineChart extends CustomPainter {
+  final List<(List<double>, Color, bool)> series;
+  final List<String> labels;
+  final String unit;
+  final bool zero;
+  LineChart(this.series, this.labels, {this.unit = '', this.zero = false});
+
+  @override
+  void paint(Canvas c, Size s) {
+    const pl = 34.0, pb = 18.0, pt = 6.0;
+    final all = [for (final x in series) ...x.$1];
+    if (all.isEmpty) return;
+    var lo = all.reduce(min), hi = all.reduce(max);
+    if (zero) {
+      lo = min(lo, 0);
+      hi = max(hi, 0);
+    }
+    if (hi - lo < 1e-6) {
+      hi += 1;
+      lo -= 1;
+    }
+    final pad = (hi - lo) * 0.1;
+    lo -= pad;
+    hi += pad;
+    final w = s.width - pl - 4, h = s.height - pb - pt;
+    final n = labels.length;
+    double x(int i) => pl + (n == 1 ? w / 2 : i * w / (n - 1));
+    double y(double v) => pt + h - (v - lo) / (hi - lo) * h;
+    final grid = Paint()..color = line;
+    for (int k = 0; k <= 4; k++) {
+      final v = lo + (hi - lo) * k / 4;
+      c.drawLine(Offset(pl, y(v)), Offset(s.width - 4, y(v)), grid);
+      _text(
+        c,
+        '${v.toStringAsFixed(hi - lo < 5 ? 1 : 0)}$unit',
+        Offset(pl - 4, y(v) - 6),
+        right: true,
+      );
+    }
+    if (zero) {
+      c.drawLine(
+        Offset(pl, y(0)),
+        Offset(s.width - 4, y(0)),
+        Paint()
+          ..color = Colors.white38
+          ..strokeWidth = 1,
+      );
+    }
+    final step = (n / 7).ceil();
+    for (int i = 0; i < n; i += step) {
+      _text(c, labels[i], Offset(x(i), s.height - 13), center: true);
+    }
+    for (final (v, col, dash) in series) {
+      final p = Paint()
+        ..color = col
+        ..strokeWidth = dash ? 1.5 : 2.4
+        ..style = PaintingStyle.stroke
+        ..strokeJoin = StrokeJoin.round;
+      final path = Path();
+      for (int i = 0; i < v.length && i < n; i++) {
+        i == 0 ? path.moveTo(x(i), y(v[i])) : path.lineTo(x(i), y(v[i]));
+      }
+      c.drawPath(path, p);
+      if (v.isNotEmpty && !dash) {
+        final i = min(v.length, n) - 1;
+        c.drawCircle(Offset(x(i), y(v[i])), 3.5, Paint()..color = col);
+      }
+    }
+  }
+
+  static void _text(
+    Canvas c,
+    String t,
+    Offset at, {
+    bool right = false,
+    bool center = false,
+  }) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: t,
+        style: const TextStyle(fontSize: 10, color: Colors.white54),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final double dx = right ? -tp.width : (center ? -tp.width / 2 : 0.0);
+    tp.paint(c, at + Offset(dx, 0));
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter old) => true;
+}
+
+/// Odds zones: bookmaker's chance (grey) vs really won (orange), with a
+/// dot for each player.
+class ZoneChart extends CustomPainter {
+  final List<(String, double, double)> zones;
+  final Map<Color, List<double?>> dots;
+  ZoneChart(this.zones, this.dots);
+
+  @override
+  void paint(Canvas c, Size s) {
+    const pl = 30.0, pb = 18.0, pt = 6.0;
+    final w = s.width - pl, h = s.height - pb - pt;
+    double y(double v) => pt + h - v * h;
+    for (int k = 0; k <= 4; k++) {
+      final v = k / 4;
+      c.drawLine(
+        Offset(pl, y(v)),
+        Offset(s.width, y(v)),
+        Paint()..color = line,
+      );
+      LineChart._text(
+        c,
+        '${(v * 100).round()}%',
+        Offset(pl - 4, y(v) - 6),
+        right: true,
+      );
+    }
+    final gw = w / zones.length;
+    for (int i = 0; i < zones.length; i++) {
+      final (l, said, won) = zones[i];
+      final x0 = pl + i * gw + 5, bw = (gw - 14) / 2;
+      final r = const Radius.circular(3);
+      c.drawRRect(
+        RRect.fromLTRBR(x0, y(said), x0 + bw, y(0), r),
+        Paint()..color = Colors.white24,
+      );
+      c.drawRRect(
+        RRect.fromLTRBR(x0 + bw + 3, y(won), x0 + 2 * bw + 3, y(0), r),
+        Paint()..color = pitch,
+      );
+      var j = 0;
+      for (final e in dots.entries) {
+        final v = i < e.value.length ? e.value[i] : null;
+        if (v != null) {
+          final o = Offset(x0 + 4 + j * (2 * bw - 5) / 2, y(v));
+          c.drawCircle(o, 4.2, Paint()..color = ink);
+          c.drawCircle(o, 3.2, Paint()..color = e.key);
+        }
+        j++;
+      }
+      LineChart._text(c, l, Offset(x0 + bw, s.height - 13), center: true);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter old) => true;
+}

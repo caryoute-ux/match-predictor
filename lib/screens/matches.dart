@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
@@ -16,6 +18,22 @@ class MatchesScreen extends StatefulWidget {
 class _MatchesScreenState extends State<MatchesScreen> {
   int day = 0;
   String league = 'All';
+  bool live = false;
+
+  static bool isLive(MatchRecord r) =>
+      r.fx.started &&
+      !r.fx.finished &&
+      r.fx.status != 'VOID' &&
+      DateTime.now().toUtc().difference(r.fx.kickoff).inMinutes < 150;
+
+  /// About the minute of play, from the kick-off time.
+  static String minute(MatchRecord r) {
+    final m = DateTime.now().toUtc().difference(r.fx.kickoff).inMinutes;
+    if (m <= 45) return "${max(1, m)}'";
+    if (m <= 60) return 'HT';
+    return m - 15 >= 90 ? "90+'" : "${m - 15}'";
+  }
+
   final cal = ScrollController(initialScrollOffset: 6 * 66.0);
 
   @override
@@ -29,7 +47,10 @@ class _MatchesScreenState extends State<MatchesScreen> {
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
-        final all = app.matchesOn(day);
+        final liveNow = app.records.values.where(isLive).toList()
+          ..sort((a, b) => a.fx.kickoff.compareTo(b.fx.kickoff));
+        if (liveNow.isEmpty) live = false;
+        final all = live ? liveNow : app.matchesOn(day);
         final lgs = [
           'All',
           ...{for (final r in all) r.fx.comp},
@@ -93,12 +114,30 @@ class _MatchesScreenState extends State<MatchesScreen> {
                       ],
                     ),
                   ),
-                Heading(dayName(day)),
-                if (lgs.length > 2)
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
+                Heading(live ? 'Live now' : dayName(day)),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: FilterChip(
+                          key: const Key('live'),
+                          avatar: const Icon(
+                            Icons.circle,
+                            size: 10,
+                            color: Colors.redAccent,
+                          ),
+                          label: Text('Live (${liveNow.length})'),
+                          selected: live,
+                          showCheckmark: false,
+                          selectedColor: Colors.redAccent,
+                          onSelected: liveNow.isEmpty
+                              ? null
+                              : (v) => setState(() => live = v),
+                        ),
+                      ),
+                      if (lgs.length > 2)
                         for (final l in lgs)
                           Padding(
                             padding: const EdgeInsets.only(right: 8),
@@ -110,9 +149,9 @@ class _MatchesScreenState extends State<MatchesScreen> {
                               onSelected: (_) => setState(() => league = l),
                             ),
                           ),
-                      ],
-                    ),
+                    ],
                   ),
+                ),
                 if (list.isEmpty && !app.loading)
                   Padding(
                     padding: const EdgeInsets.only(top: 24),
@@ -260,7 +299,32 @@ class _MatchesScreenState extends State<MatchesScreen> {
                       ),
                     ),
                   ),
-                  if (finished)
+                  if (isLive(r))
+                    Column(
+                      children: [
+                        Text(
+                          r.fx.ftH == null
+                              ? '–\n–'
+                              : '${r.fx.ftH}\n${r.fx.ftA}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            height: 1.2,
+                            color: Colors.redAccent,
+                          ),
+                        ),
+                        Text(
+                          'LIVE ${minute(r)}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.redAccent,
+                          ),
+                        ),
+                      ],
+                    )
+                  else if (finished)
                     Text(
                       '${r.fx.ftH}\n${r.fx.ftA}',
                       textAlign: TextAlign.center,
@@ -306,7 +370,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
         children: [
           seg(p.home, pitch),
           seg(p.draw, Colors.grey.shade400),
-          seg(p.away, pitchDark.withValues(alpha: 0.85)),
+          seg(p.away, Colors.white70),
         ],
       ),
       const SizedBox(height: 6),
@@ -354,7 +418,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
   }
 
   List<Widget> _results(MatchRecord r) {
-    Widget line(String who, Bet b) => Padding(
+    Widget line(String who, Bet b, [String? slip]) => Padding(
       padding: const EdgeInsets.only(top: 4),
       child: Row(
         children: [
@@ -369,7 +433,12 @@ class _MatchesScreenState extends State<MatchesScreen> {
               ),
             ),
           ),
-          Expanded(child: Text(b.label, style: const TextStyle(fontSize: 14))),
+          Expanded(
+            child: Text(
+              '${slip == null ? '' : '$slip '}${b.label}',
+              style: const TextStyle(fontSize: 14),
+            ),
+          ),
           if (b.res == 'back')
             const Text('stake back', style: TextStyle(fontSize: 12))
           else if (b.res == 'unknown')
@@ -380,9 +449,14 @@ class _MatchesScreenState extends State<MatchesScreen> {
       ),
     );
     final lines = [
-      for (final b in r.app) line('utayac', b),
-      for (final b in r.picks) line('you', b),
-      if (r.best != null) line('agent', r.best!),
+      for (final c in app.slips)
+        for (final l in c.legs)
+          if (l.matchId == r.fx.id)
+            line(
+              c.who,
+              Bet(l.marketId, l.label, l.prob, odds: l.odds, won: l.won),
+              slipNames[c.kind]?.$1,
+            ),
     ];
     return [
       if (r.fx.htH != null) Hint('Half-time ${r.fx.htH}–${r.fx.htA}'),

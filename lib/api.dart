@@ -200,6 +200,9 @@ class DeepSeek {
   final String key;
   DeepSeek(this.key);
 
+  /// Tokens of the last answer (for the cost on the Challenge page).
+  static int lastIn = 0, lastOut = 0;
+
   Future<String> chat(List<Map<String, String>> messages) async {
     if (key.isEmpty) throw ApiError('Add your DeepSeek key in Settings.');
     final http.Response r;
@@ -231,6 +234,11 @@ class DeepSeek {
       throw ApiError('DeepSeek error ${r.statusCode}. Try again later.');
     }
     final j = jsonDecode(utf8.decode(r.bodyBytes));
+    final u = j['usage'];
+    if (u is Map) {
+      lastIn = (u['prompt_tokens'] as num?)?.toInt() ?? 0;
+      lastOut = (u['completion_tokens'] as num?)?.toInt() ?? 0;
+    }
     return (j['choices'][0]['message']['content'] as String).trim();
   }
 }

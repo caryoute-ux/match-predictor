@@ -1,12 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../insight.dart';
 import '../main.dart';
 import '../markets.dart';
 import '../models.dart';
 import '../store.dart';
 import '../widgets.dart';
 
+/// Bets: the four slips of Ronin, Atlas and you, for today or tomorrow.
 class BetsScreen extends StatefulWidget {
   const BetsScreen({super.key});
   @override
@@ -15,437 +15,532 @@ class BetsScreen extends StatefulWidget {
 
 class _BetsScreenState extends State<BetsScreen> {
   int day = 0;
-  int? open; // match whose picker is open
-  final closed = <String>{}; // closed sections
+  String who = 'ronin';
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 4,
-      child: ListenableBuilder(
-        listenable: app,
-        builder: (context, _) {
-          final ms = app.matchesOn(day);
-          return Scaffold(
-            appBar: AppBar(
-              title: const Text('Bets'),
-              actions: [settingsButton(context)],
-              bottom: const TabBar(
-                tabs: [
-                  Tab(text: 'Utayac'),
-                  Tab(text: 'You'),
-                  Tab(text: 'Combo'),
-                  Tab(text: 'High stake'),
-                ],
-              ),
+    return ListenableBuilder(
+      listenable: app,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(
+          title: const Text('Bets'),
+          actions: [settingsButton(context)],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+          children: [
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Today')),
+                ButtonSegment(value: 1, label: Text('Tomorrow')),
+              ],
+              selected: {day},
+              showSelectedIcon: false,
+              onSelectionChanged: (v) => setState(() => day = v.first),
             ),
-            body: TabBarView(
+            const SizedBox(height: 10),
+            Row(
               children: [
-                _page([..._dayChips(), ..._utayac(ms)]),
-                _page([..._dayChips(), ..._you(ms)]),
-                _page([..._dayChips(), ..._combos()]),
-                _page([..._dayChips(), ..._high()]),
+                for (final p in AppState.players)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      child: _playerTab(p),
+                    ),
+                  ),
               ],
             ),
-          );
-        },
+            const SizedBox(height: 10),
+            _ruleCard(),
+            if (who == 'ronin') ..._roninStatus(),
+            for (final k in AppState.slipKinds)
+              SlipCard(
+                key: Key('slip:$who:$k'),
+                slip: app.slip(who, k, day),
+                who: who,
+                kind: k,
+                onAdd: who == 'you' ? () => _addBet(k) : null,
+              ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _page(List<Widget> children) => ListView(
-    padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-    children: children,
-  );
-
-  List<Widget> _dayChips() => [
-    Row(
-      children: [
-        for (final d in [0, 1])
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              label: Text(dayName(d)),
-              selected: day == d,
-              onSelected: (_) => setState(() {
-                day = d;
-                open = null;
-              }),
-            ),
+  Widget _playerTab(String p) {
+    final on = who == p;
+    final sub = {'ronin': 'DeepSeek AI', 'atlas': 'Math', 'you': 'Owner'}[p]!;
+    return Material(
+      color: on ? card2 : card,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        key: Key('player:$p'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => setState(() => who = p),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: on ? playerColor(p) : line),
           ),
-      ],
-    ),
-    const SizedBox(height: 6),
-  ];
-
-  Widget _betLine(Bet b, Color c) => Padding(
-    padding: const EdgeInsets.only(top: 8),
-    child: Row(
-      children: [
-        Container(width: 4, height: 34, color: c),
-        const SizedBox(width: 10),
-        Expanded(child: Text(b.label, style: const TextStyle(fontSize: 15))),
-        Text(
-          oddsText(b.odds, b.prob),
-          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-        ),
-        SizedBox(
-          width: 52,
-          child: Text(
-            pct(b.prob),
-            textAlign: TextAlign.right,
-            style: TextStyle(fontWeight: FontWeight.w700, color: c),
-          ),
-        ),
-      ],
-    ),
-  );
-
-  Widget _matchHead(MatchRecord r, {Widget? trailing}) => Row(
-    children: [
-      SizedBox(
-        width: 52,
-        child: Text(
-          fmtTime(r.fx.kickoff),
-          style: const TextStyle(fontWeight: FontWeight.w800),
-        ),
-      ),
-      Expanded(
-        child: Text(
-          '${r.fx.home} – ${r.fx.away}',
-          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-        ),
-      ),
-      ?trailing,
-    ],
-  );
-
-  // ---------- Utayac ----------
-
-  List<Widget> _utayac(List<MatchRecord> ms) => [
-    const Row(
-      children: [
-        UtayacAvatar(size: 34),
-        SizedBox(width: 10),
-        Expanded(
-          child: Hint(
-            'Only the bets Utayac thinks will win: 70% or more. Usually 1, sometimes 2, up to 4 when it is very clear. No bet when it is not sure.',
-          ),
-        ),
-      ],
-    ),
-    if (ms.isEmpty) const Hint('No matches on this day.'),
-    for (final r in ms)
-      Card(
-        margin: const EdgeInsets.only(top: 10),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
           child: Column(
             children: [
-              _matchHead(r),
-              if (r.app.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Hint('No bet. Utayac is not sure about this match.'),
-                )
-              else
-                for (final b in r.app) _betLine(b, hot),
+              Text(
+                players[p]!,
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 15,
+                  color: on ? playerColor(p) : Colors.white70,
+                ),
+              ),
+              Text(
+                sub,
+                style: const TextStyle(fontSize: 11, color: Colors.white54),
+              ),
             ],
           ),
         ),
       ),
-  ];
+    );
+  }
 
-  // ---------- You ----------
-
-  List<Widget> _you(List<MatchRecord> ms) => [
-    const Hint(
-      'Tap a match, then tap the picks you want. Same list as your betting app. Tap again to remove.',
-    ),
-    if (ms.isEmpty) const Hint('No matches on this day.'),
-    for (final r in ms) _youCard(r),
-  ];
-
-  Widget _youCard(MatchRecord r) {
-    final isOpen = open == r.fx.id;
-    final n = r.picks.length;
+  Widget _ruleCard() {
+    final s = app.settings;
+    final (lo, hi) = app.rangeFor(who);
+    final mine = who == 'you' && !s.sameRange;
     return Card(
-      margin: const EdgeInsets.only(top: 10),
+      margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 6, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        child: Row(
           children: [
-            InkWell(
-              key: Key('open:${r.fx.id}'),
-              onTap: () => setState(() => open = isOpen ? null : r.fx.id),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: _matchHead(
-                  r,
-                  trailing: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: n > 0 ? youBlue : Colors.transparent,
-                          border: Border.all(color: youBlue),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Text(
-                          r.fx.started
-                              ? 'started'
-                              : (n > 0 ? '$n chosen' : 'choose'),
-                          style: TextStyle(
-                            color: n > 0 ? Colors.white : youBlue,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Icon(isOpen ? Icons.expand_less : Icons.expand_more),
-                    ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    mine ? 'Your odds: free choice' : 'Odds per bet',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
+                  Text(
+                    '${s.sameRange ? 'Same rule for all three' : 'Rule for Ronin and Atlas'} · stake ${money(s.stake, sign: false)} per slip · Rocket bets up to ${s.rocketMax.toStringAsFixed(2)}',
+                    style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  ),
+                ],
+              ),
+            ),
+            if (!mine)
+              Text(
+                '${lo.toStringAsFixed(2)}–${hi.toStringAsFixed(2)}',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: pitch,
                 ),
               ),
+            TextButton(
+              key: const Key('rule:change'),
+              onPressed: _changeRule,
+              child: const Text('Change'),
             ),
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Column(
-                children: [for (final b in r.picks) _betLine(b, youBlue)],
-              ),
-            ),
-            if (isOpen) ..._picker(r),
           ],
         ),
       ),
     );
   }
 
-  List<Widget> _picker(MatchRecord r) {
-    final p = app.predictionFor(r);
-    final prices = app.pricesOf(r);
-    final chosen = {for (final b in r.picks) b.marketId};
-    final locked = r.fx.started;
-    return [
-      Padding(
-        padding: const EdgeInsets.only(top: 10, right: 8),
-        child: Hint('Team 1 = ${r.fx.home} · Team 2 = ${r.fx.away}'),
-      ),
-      if (r.quotes.isEmpty)
-        const Padding(
-          padding: EdgeInsets.only(bottom: 8),
-          child: InfoBox(
-            color: Colors.red,
-            child: Text(
-              'No bookmaker odds for this match yet. Prices with ≈ are the app\'s own estimate, not 1xBet. Settings → Bookmaker odds → Update odds now shows why.',
-            ),
-          ),
-        ),
-      for (final s in p.sections) ...[
-        const Divider(height: 1, thickness: 5),
-        InkWell(
-          key: Key('sec:${s.title}'),
-          onTap: () => setState(
-            () => closed.contains(s.title)
-                ? closed.remove(s.title)
-                : closed.add(s.title),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(0, 12, 8, 12),
-            child: Row(
+  Future<void> _changeRule() async {
+    final s = app.settings;
+    final lo = TextEditingController(text: s.agentLo.toStringAsFixed(2));
+    final hi = TextEditingController(text: s.agentHi.toStringAsFixed(2));
+    final rm = TextEditingController(text: s.rocketMax.toStringAsFixed(2));
+    final st = TextEditingController(text: s.stake.toStringAsFixed(2));
+    var same = s.sameRange;
+    double? num(TextEditingController c) =>
+        double.tryParse(c.text.replaceAll(',', '.').trim());
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: const Text('Odds rule and stake'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: Text(
-                    s.title,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: lo,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(labelText: 'From'),
+                      ),
                     ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: hi,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(labelText: 'To'),
+                      ),
+                    ),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: same,
+                  onChanged: (v) => set(() => same = v),
+                  title: const Text('Same rule for me too'),
+                  subtitle: const Text('Off: only Ronin and Atlas'),
+                ),
+                TextField(
+                  controller: rm,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Highest odds of one Rocket bet',
                   ),
                 ),
-                Icon(
-                  closed.contains(s.title)
-                      ? Icons.keyboard_arrow_down
-                      : Icons.keyboard_arrow_up,
-                  color: hot,
+                const SizedBox(height: 10),
+                TextField(
+                  controller: st,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Stake per slip (\$)',
+                    helperText: 'Singles: this stake on each bet',
+                  ),
                 ),
               ],
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Save'),
+            ),
+          ],
         ),
-        if (!closed.contains(s.title))
-          for (final row in s.rows)
+      ),
+    );
+    if (ok != true) return;
+    final a = num(lo), b = num(hi), r = num(rm), k = num(st);
+    if (a != null && b != null && a >= 1.01 && b > a) {
+      s.agentLo = a;
+      s.agentHi = b;
+    }
+    if (r != null && r >= 1.5) s.rocketMax = r;
+    if (k != null && k > 0) s.stake = k;
+    s.sameRange = same;
+    app.changed();
+  }
+
+  List<Widget> _roninStatus() {
+    final key = app.settings.deepseekKey.isNotEmpty;
+    final info = app.roninInfo;
+    return [
+      if (!key)
+        InfoBox(
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Ronin needs your DeepSeek key. Add it in Settings.',
+                ),
+              ),
+              TextButton(
+                onPressed: () => openSettings(context),
+                child: const Text('Settings'),
+              ),
+            ],
+          ),
+        ),
+      if (info != null) InfoBox(color: Colors.red, child: Text(info)),
+      if (key)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: OutlinedButton.icon(
+            key: const Key('ronin:ask'),
+            onPressed: app.roninBusy
+                ? null
+                : () => app.roninDecide(force: true),
+            icon: app.roninBusy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+            label: Text(
+              app.roninBusy
+                  ? 'Ronin is thinking…'
+                  : 'Ask Ronin again (open slips only)',
+            ),
+          ),
+        ),
+    ];
+  }
+
+  /// Add a bet to one of your slips: choose a match, then a bet.
+  Future<void> _addBet(String kind) async {
+    final list = app.matchesOn(day).where((r) => !r.fx.started).toList();
+    final r = await showModalBottomSheet<MatchRecord>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: card,
+      builder: (c) => ListView(
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              'Choose a match',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (list.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('No match left to bet on this day.'),
+            ),
+          for (final r in list)
+            ListTile(
+              key: Key('pickmatch:${r.fx.id}'),
+              title: Text('${r.fx.home} – ${r.fx.away}'),
+              subtitle: Text('${fmtTime(r.fx.kickoff)} · ${r.fx.compName}'),
+              onTap: () => Navigator.pop(c, r),
+            ),
+        ],
+      ),
+    );
+    if (r == null || !mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: card,
+      builder: (c) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.85,
+        builder: (c, sc) => MarketPicker(
+          controller: sc,
+          r: r,
+          onPick: (m) {
+            app.addToSlip(kind, day, r, m.id);
+            Navigator.pop(c);
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Every bet of a match, grouped like in the betting app.
+class MarketPicker extends StatelessWidget {
+  final ScrollController? controller;
+  final MatchRecord r;
+  final void Function(Market) onPick;
+  const MarketPicker({
+    super.key,
+    this.controller,
+    required this.r,
+    required this.onPick,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = app.predictionFor(r);
+    final prices = app.pricesOf(r);
+    final s = app.settings;
+    final (lo, hi) = s.sameRange ? (s.agentLo, s.agentHi) : (s.lo, s.hi);
+    return ListView(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 24),
+      children: [
+        Text(
+          '${r.fx.home} – ${r.fx.away}',
+          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+        ),
+        Text(
+          'Tap a bet to add it. Odds outside ${lo.toStringAsFixed(2)}–${hi.toStringAsFixed(2)} are grey. ≈ = no bookmaker odds yet.',
+          style: const TextStyle(fontSize: 12.5, color: Colors.white54),
+        ),
+        for (final sec in p.sections) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 14, 0, 6),
+            child: Text(
+              sec.title.toUpperCase(),
+              style: const TextStyle(
+                color: hot,
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+                letterSpacing: 0.8,
+              ),
+            ),
+          ),
+          for (final row in sec.rows)
             Padding(
-              padding: const EdgeInsets.only(bottom: 8, right: 8),
+              padding: const EdgeInsets.only(bottom: 7),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   for (int i = 0; i < row.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 8),
-                    Expanded(
-                      child: _pill(
-                        r,
-                        row[i],
-                        prices[row[i].id],
-                        chosen.contains(row[i].id),
-                        locked,
-                      ),
-                    ),
+                    if (i > 0) const SizedBox(width: 7),
+                    Expanded(child: _pill(row[i], prices[row[i].id], lo, hi)),
                   ],
                 ],
               ),
             ),
+        ],
       ],
-      Padding(
-        padding: const EdgeInsets.only(right: 8, top: 4),
-        child: FilledButton(
-          onPressed: () => setState(() => open = null),
-          child: const Text('Done'),
-        ),
-      ),
-    ];
+    );
   }
 
-  Widget _pill(MatchRecord r, Market m, double? price, bool sel, bool locked) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final bg = sel
-        ? youBlue
-        : (dark ? const Color(0xFF1C2A23) : const Color(0xFFEAEDF2));
-    final label = sel
-        ? Colors.white70
-        : (dark ? const Color(0xFF93A598) : const Color(0xFF7B8C99));
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        key: Key('opt:${m.id}'),
-        borderRadius: BorderRadius.circular(12),
-        onTap: locked ? null : () => app.togglePick(r, m),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 52),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    m.short,
-                    style: TextStyle(color: label, fontSize: 13.5),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 52),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
+  Widget _pill(Market m, double? price, double lo, double hi) {
+    final o = price ?? m.fairOdds;
+    final out = o < lo || o > hi;
+    return Opacity(
+      opacity: out ? 0.4 : 1,
+      child: Material(
+        color: card2,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          key: Key('opt:${m.id}'),
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => onPick(m),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
                     child: Text(
-                      price == null
-                          ? '≈${m.fairOdds.toStringAsFixed(2)}'
-                          : price.toStringAsFixed(2),
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                        color: sel ? Colors.white : null,
-                      ),
+                      m.short,
+                      style: const TextStyle(fontSize: 13.5),
                     ),
                   ),
-                ),
-              ],
+                  Text(
+                    price == null
+                        ? '≈${m.fairOdds.toStringAsFixed(2)}'
+                        : price.toStringAsFixed(2),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: pitch,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
 
-  // ---------- Combos ----------
+/// One slip: its bets, total odds, chance, stake and money result.
+class SlipCard extends StatelessWidget {
+  final Combo? slip;
+  final String who, kind;
+  final VoidCallback? onAdd;
+  const SlipCard({
+    super.key,
+    required this.slip,
+    required this.who,
+    required this.kind,
+    this.onAdd,
+  });
 
-  final _oddsIn = {
-    'utayac': TextEditingController(),
-    'high': TextEditingController(),
-  };
-
-  /// Choose the odds you want: chips, or type them, then Build.
-  Widget _target(String who, List<int> chips) {
-    final cur = app.comboTargets['$who|${app.dayKey(day)}'];
-    void build(double? v) {
-      if (v == null || v < 1.5) return;
-      app.setComboTarget(who, day, v);
-      FocusScope.of(context).unfocus();
-    }
-
+  @override
+  Widget build(BuildContext context) {
+    final (icon, title, sub) = slipNames[kind]!;
+    final c = slip;
+    final legs = c?.legs ?? const <ComboLeg>[];
+    final locked = app.slipLocked(c);
+    final profit = c?.profit;
     return Card(
-      margin: const EdgeInsets.only(top: 10),
+      margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              who == 'high'
-                  ? 'Which odds do you want to play?'
-                  : 'Ask Utayac for a combo: which odds?',
-              style: const TextStyle(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final c in chips)
-                  ChoiceChip(
-                    key: Key('target:$who:$c'),
-                    label: Text('$c'),
-                    selected: cur == c.toDouble(),
-                    onSelected: (_) => build(c.toDouble()),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
             Row(
               children: [
-                Expanded(
-                  child: TextField(
-                    key: Key('target:$who:input'),
-                    controller: _oddsIn[who],
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      hintText: 'Other odds, e.g. 7.5',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
+                Text(icon, style: const TextStyle(fontSize: 20)),
                 const SizedBox(width: 8),
-                FilledButton(
-                  key: Key('target:$who:build'),
-                  onPressed: () => build(
-                    double.tryParse(
-                      _oddsIn[who]!.text.replaceAll(',', '.').trim(),
-                    ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        sub,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.white54,
+                        ),
+                      ),
+                    ],
                   ),
-                  child: const Text('Build'),
                 ),
+                if (profit != null)
+                  _tag(
+                    money(profit),
+                    profit >= 0 ? Colors.greenAccent : Colors.redAccent,
+                  )
+                else if (locked)
+                  _tag('Playing', hot),
               ],
             ),
-            if (cur != null)
-              Row(
-                children: [
-                  Expanded(
-                    child: Hint(
-                      'Asked: odds ${cur.toStringAsFixed(cur % 1 == 0 ? 0 : 2)}',
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => app.setComboTarget(who, day, null),
-                    child: const Text('Clear'),
-                  ),
-                ],
+            if (legs.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  who == 'you'
+                      ? 'No bet yet.'
+                      : (who == 'ronin'
+                            ? 'Ronin has no slip here yet.'
+                            : 'Atlas found nothing good enough today.'),
+                  style: const TextStyle(color: Colors.white54),
+                ),
+              ),
+            for (final l in legs) _leg(l, c!, locked),
+            if (legs.isNotEmpty) ..._totals(c!),
+            if (c?.note != null && c!.note!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '💬 ${c.note}',
+                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                ),
+              ),
+            if (onAdd != null && !locked)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: OutlinedButton.icon(
+                  key: Key('add:$kind'),
+                  onPressed: kind == 'singles' && legs.length >= 5
+                      ? null
+                      : onAdd,
+                  icon: const Icon(Icons.add),
+                  label: Text(kind == 'singles' ? 'Add a single' : 'Add a bet'),
+                ),
               ),
           ],
         ),
@@ -453,238 +548,119 @@ class _BetsScreenState extends State<BetsScreen> {
     );
   }
 
-  Widget _judgeCard(String whose, Combo? c) {
-    final j = app.judgeCombo(c);
-    if (j == null) return const SizedBox();
-    final (mark, why) = j;
-    final col = mark >= 7 ? pitch : (mark >= 5 ? Colors.orange : Colors.red);
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: ourPurple.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(10),
-      ),
+  Widget _tag(String t, Color c) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+    decoration: BoxDecoration(
+      color: c.withValues(alpha: 0.15),
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Text(
+      t,
+      style: TextStyle(color: c, fontWeight: FontWeight.w800, fontSize: 13),
+    ),
+  );
+
+  Widget _leg(ComboLeg l, Combo c, bool locked) {
+    final started = app.records[l.matchId]?.fx.started ?? true;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '$mark/10',
-            style: TextStyle(
-              color: col,
-              fontSize: 22,
-              fontWeight: FontWeight.w900,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  l.label,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  '${l.matchName} · ${pct(l.prob)}',
+                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 10),
-          Expanded(child: Text('Agent on $whose: $why')),
+          Text(
+            l.odds == null
+                ? '≈${Combo.legOdds(l).toStringAsFixed(2)}'
+                : l.odds!.toStringAsFixed(2),
+            style: const TextStyle(fontWeight: FontWeight.w800, color: pitch),
+          ),
+          const SizedBox(width: 6),
+          if (l.won != null)
+            wonIcon(l.won)
+          else if (who == 'you' && !started)
+            IconButton(
+              key: Key('del:${l.matchId}:${l.marketId}'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => app.removeFromSlip(c, l),
+              icon: const Icon(Icons.close, color: Colors.redAccent, size: 20),
+            ),
         ],
       ),
     );
   }
 
-  List<Widget> _combos() => [
-    const Hint(
-      'We aim to win. Your combo stays as you make it. Utayac builds one for the odds you ask. The agent makes its own and gives a mark to the others.',
-    ),
-    _comboCard(
-      'you',
-      app.comboFor('you', day),
-      empty: 'You have no bets for this day. Choose them in the You tab, and they come here.',
-      note: 'Tap ✕ to delete a bet you don\'t like.',
-    ),
-    _judgeCard('your combo', app.comboFor('you', day)),
-    _target('utayac', const [3, 5, 10, 25, 50]),
-    _comboCard(
-      'utayac',
-      app.comboFor('utayac', day),
-      empty: app.comboTargets['utayac|${app.dayKey(day)}'] == null
-          ? 'Utayac found no safe bets for this day yet.'
-          : 'Utayac can\'t reach these odds with safe bets today. Try smaller odds.',
-      note: app.comboTargets['utayac|${app.dayKey(day)}'] == null
-          ? 'Without odds asked, Utayac gives its 3 safest bets.'
-          : 'Utayac took the bets with the best chance that reach your odds, and no dangerous games.',
-    ),
-    _judgeCard('Utayac\'s combo', app.comboFor('utayac', day)),
-    _comboCard(
-      'agent',
-      app.comboFor('agent', day),
-      empty: 'The agent found no bet of 74% or more in a safe game today.',
-      note: 'The agent\'s own combo: only its bets of 74% or more, no dangerous games, 3 bets at most.',
-    ),
-    const SizedBox(height: 8),
-    OutlinedButton.icon(
-      onPressed: () => HomeState.of(context)?.go(4),
-      icon: const Icon(Icons.percent),
-      label: const Text('Compare the 3 combos in the Odds Lab'),
-    ),
-  ];
-
-  List<Widget> _high() => [
-    const Hint(
-      'High stake: the agent mixes everything (Utayac, your picks, its own bets, the news and the odds) and takes riskier bets near 50% (odds 1.70–2.40), only where our data sees more than the bookmaker.',
-    ),
-    _target('high', const [5, 10, 20, 50, 100]),
-    _comboCard(
-      'high',
-      app.comboFor('high', day),
-      empty: app.comboTargets['high|${app.dayKey(day)}'] == null
-          ? 'Choose the odds you want to play.'
-          : 'No combo found: it needs real bookmaker odds with an edge. Try smaller odds, or update the odds.',
-      note: 'Under each bet: where the idea comes from and its edge.',
-    ),
-    if (app.comboFor('high', day) != null)
-      const InfoBox(
-        child: Text(
-          '⚠ High risk. Most combos like this lose. Stake 0.5% of your money at most.',
-        ),
-      ),
-  ];
-
-  Widget _comboCard(
-    String who,
-    Combo? c, {
-    required String empty,
-    required String note,
-  }) {
-    final col = playerColor(who);
-    final legs = c?.legs ?? const <ComboLeg>[];
-    final m = ComboMath([
-      for (final l in legs) Leg(l.matchName, l.label, l.prob, l.odds),
-    ]);
-    final fixed = legs.any((l) => app.records[l.matchId]?.fx.started ?? false);
-    return Card(
-      margin: const EdgeInsets.only(top: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: col.withValues(alpha: 0.6)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                if (who == 'utayac') ...[
-                  const UtayacAvatar(size: 28),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: Text(
-                    who == 'you'
-                        ? 'Your combo'
-                        : (who == 'agent'
-                              ? 'Agent\'s combo ★'
-                              : (who == 'high'
-                                    ? 'High stake 🔥'
-                                    : 'Utayac\'s combo')),
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: col,
-                    ),
-                  ),
-                ),
-                if (fixed) const Hint('fixed'),
-              ],
-            ),
-            if (legs.isEmpty) Hint(empty),
-            for (final l in legs)
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                decoration: BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: Theme.of(context).dividerColor),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Hint(l.matchName),
-                          if (l.was != null)
-                            Text(
-                              l.was!,
-                              style: const TextStyle(
-                                color: Colors.red,
-                                decoration: TextDecoration.lineThrough,
-                                fontSize: 13,
-                              ),
-                            ),
-                          Text(
-                            l.label,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 15,
-                            ),
-                          ),
-                          if (l.why != null)
-                            Text(
-                              l.why!,
-                              style: const TextStyle(
-                                color: ourPurple,
-                                fontSize: 13,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      oddsText(l.odds, l.prob),
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    SizedBox(
-                      width: 48,
-                      child: Text(
-                        pct(l.prob),
-                        textAlign: TextAlign.right,
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                    if (who == 'you')
-                      IconButton(
-                        key: Key('del:${l.matchId}:${l.marketId}'),
-                        onPressed: fixed
-                            ? null
-                            : () => app.removePick(l.matchId, l.marketId),
-                        icon: const Icon(Icons.close, color: Colors.red),
-                        tooltip: 'Delete this bet',
-                      ),
-                    if (l.won != null) wonIcon(l.won),
-                  ],
-                ),
-              ),
-            if (legs.isNotEmpty) ...[
-              const Divider(thickness: 2),
-              Row(
-                children: [
-                  _total('Total odds', m.odds.toStringAsFixed(2)),
-                  _total('Chance to win', pct(m.chance)),
-                  _total('Wins about', '1 in ${m.fairOdds.toStringAsFixed(1)}'),
-                ],
-              ),
-            ],
-            const SizedBox(height: 6),
-            Hint(note),
-          ],
-        ),
+  List<Widget> _totals(Combo c) {
+    final st = c.stake;
+    Widget box(String a, String b) => Expanded(
+      child: Column(
+        children: [
+          Text(
+            b,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+          Text(a, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+        ],
       ),
     );
-  }
-
-  Widget _total(String l, String v) => Expanded(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Hint(l),
-        Text(
-          v,
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+    if (c.singles) {
+      final ret = c.legs.fold(0.0, (s, l) => s + st * Combo.legOdds(l));
+      final exp = c.legs.fold(
+        0.0,
+        (s, l) => s + st * (l.prob * Combo.legOdds(l) - 1),
+      );
+      return [
+        const Divider(height: 22),
+        Row(
+          children: [
+            box('Staked', money(st * c.legs.length, sign: false)),
+            box('If all win', money(ret, sign: false)),
+            box('Expected', money(exp)),
+          ],
         ),
-      ],
-    ),
-  );
+      ];
+    }
+    final o = c.totalOdds, p = c.prob;
+    return [
+      const Divider(height: 22),
+      Row(
+        children: [
+          box('Total odds', o.toStringAsFixed(o < 10 ? 2 : 1)),
+          box('Chance', pct(p)),
+          box(
+            'Stake ${money(st, sign: false)} wins',
+            money(st * o, sign: false),
+          ),
+        ],
+      ),
+      if (kind == 'rocket' && o < 10)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            '⚠ Total odds under 10: add a bet.',
+            style: TextStyle(color: hot, fontSize: 13),
+          ),
+        ),
+      if (c.legs.any((l) => l.odds == null))
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: Text(
+            '≈ Some odds are estimated: no bookmaker price yet.',
+            style: TextStyle(fontSize: 12, color: Colors.white54),
+          ),
+        ),
+    ];
+  }
 }

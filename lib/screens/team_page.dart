@@ -113,7 +113,7 @@ class TeamPage extends StatelessWidget {
               Heading('Injuries and missing players'),
               if (inj.isEmpty)
                 const Hint(
-                  'No injury news found in today\'s headlines. Tell Utayac if you know something: it will check it.',
+                  'No injury news found in today\'s headlines. If you know something, write it in Notes: the app checks it in the news.',
                 )
               else
                 for (final n in inj.take(6)) _news(context, n),
@@ -131,10 +131,10 @@ class TeamPage extends StatelessWidget {
               FilledButton.icon(
                 onPressed: () {
                   Navigator.of(context).pop();
-                  HomeState.of(context)?.go(3);
+                  HomeState.of(context)?.go(4);
                 },
-                icon: const Icon(Icons.forum_outlined),
-                label: const Text('Ask Utayac about this match'),
+                icon: const Icon(Icons.sticky_note_2_outlined),
+                label: const Text('Write a note for the agents'),
               ),
             ],
           ),

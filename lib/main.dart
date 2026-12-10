@@ -2,19 +2,23 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'screens/agent.dart';
 import 'screens/bets.dart';
+import 'screens/challenge.dart';
 import 'screens/lab.dart';
 import 'screens/matches.dart';
-import 'screens/utayac.dart';
+import 'screens/notes.dart';
 import 'store.dart';
 import 'widgets.dart';
 
-const pitch = Color(0xFF08875A); // green
-const pitchDark = Color(0xFF065F46);
-const hot = Color(0xFFF97316); // orange
-const youBlue = Color(0xFF2F5BD3);
-const ourPurple = Color(0xFF7A3FD1); // the agent
+const pitch = Color(0xFFFF7A1A); // orange: the main colour
+const pitchDark = Color(0xFF9A4A12);
+const hot = Color(0xFFFFB066); // light orange
+const youBlue = Color(0xFFF5F5F5); // you: white
+const ourPurple = Color(0xFF4FB3FF); // Atlas: blue
+const ink = Color(0xFF0C0C0E); // black background
+const card = Color(0xFF16161A);
+const card2 = Color(0xFF1E1E23);
+const line = Color(0xFF2A2A31);
 
 /// Set by the build: --dart-define=APP_VERSION=1.0.12
 const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
@@ -25,32 +29,53 @@ Future<void> main() async {
   runApp(const PredictorApp());
 }
 
-ThemeData _theme(Brightness b) {
-  final light = b == Brightness.light;
+ThemeData _theme() {
   final scheme = ColorScheme.fromSeed(
     seedColor: pitch,
-    brightness: b,
-    primary: light ? pitch : const Color(0xFF34D399),
+    brightness: Brightness.dark,
+    primary: pitch,
+    onPrimary: Colors.black,
     secondary: hot,
     tertiary: hot,
+    surface: ink,
+    onSurface: const Color(0xFFF5F5F5),
+    surfaceContainerLowest: ink,
+    surfaceContainerLow: card,
+    surfaceContainer: card,
+    surfaceContainerHigh: card2,
+    surfaceContainerHighest: card2,
+    outlineVariant: line,
   );
   return ThemeData(
     colorScheme: scheme,
     useMaterial3: true,
+    scaffoldBackgroundColor: ink,
+    cardTheme: const CardThemeData(
+      color: card,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(14)),
+        side: BorderSide(color: line),
+      ),
+    ),
+    dividerTheme: const DividerThemeData(color: line),
     appBarTheme: const AppBarTheme(
-      backgroundColor: pitch,
+      backgroundColor: ink,
       foregroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
     ),
     navigationBarTheme: NavigationBarThemeData(
-      indicatorColor: hot.withValues(alpha: 0.22),
+      backgroundColor: card,
+      indicatorColor: pitch.withValues(alpha: 0.18),
       iconTheme: WidgetStateProperty.resolveWith(
-        (s) =>
-            IconThemeData(color: s.contains(WidgetState.selected) ? hot : null),
+        (s) => IconThemeData(
+          color: s.contains(WidgetState.selected) ? pitch : Colors.white60,
+        ),
       ),
       labelTextStyle: WidgetStateProperty.resolveWith(
         (s) => TextStyle(
           fontSize: 12,
+          color: s.contains(WidgetState.selected) ? pitch : Colors.white60,
           fontWeight: s.contains(WidgetState.selected)
               ? FontWeight.w700
               : FontWeight.w500,
@@ -58,15 +83,27 @@ ThemeData _theme(Brightness b) {
       ),
     ),
     tabBarTheme: const TabBarThemeData(
-      labelColor: Colors.white,
-      unselectedLabelColor: Colors.white70,
-      indicatorColor: hot,
+      labelColor: pitch,
+      unselectedLabelColor: Colors.white60,
+      indicatorColor: pitch,
       dividerColor: Colors.transparent,
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: card2,
+      selectedColor: pitch,
+      side: const BorderSide(color: line),
+      labelStyle: WidgetStateTextStyle.resolveWith(
+        (s) => TextStyle(
+          color: s.contains(WidgetState.selected) ? Colors.black : Colors.white,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      checkmarkColor: Colors.black,
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        backgroundColor: hot,
-        foregroundColor: Colors.white,
+        backgroundColor: pitch,
+        foregroundColor: Colors.black,
         minimumSize: const Size(48, 48),
       ),
     ),
@@ -83,8 +120,9 @@ class PredictorApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Match Predictor',
     debugShowCheckedModeBanner: false,
-    theme: _theme(Brightness.light),
-    darkTheme: _theme(Brightness.dark),
+    theme: _theme(),
+    darkTheme: _theme(),
+    themeMode: ThemeMode.dark,
     home: const Home(),
   );
 }
@@ -113,7 +151,7 @@ class HomeState extends State<Home> with WidgetsBindingObserver {
           r.fx.started &&
           !r.fx.finished &&
           now.difference(r.fx.kickoff.toLocal()).inMinutes < 150 &&
-          (r.app.isNotEmpty || r.picks.isNotEmpty || r.best != null),
+          r.fx.status != 'VOID',
     );
     if (live && !app.loading) app.refresh(force: true);
   }
@@ -162,9 +200,9 @@ class HomeState extends State<Home> with WidgetsBindingObserver {
     const pages = [
       MatchesScreen(),
       BetsScreen(),
-      AgentScreen(),
-      UtayacScreen(),
+      ChallengeScreen(),
       LabScreen(),
+      NotesScreen(),
     ];
     return Scaffold(
       body: IndexedStack(index: tab, children: pages),
@@ -183,16 +221,20 @@ class HomeState extends State<Home> with WidgetsBindingObserver {
             label: 'Bets',
           ),
           NavigationDestination(
-            icon: Icon(Icons.smart_toy_outlined),
-            selectedIcon: Icon(Icons.smart_toy),
-            label: 'Agent',
+            icon: Icon(Icons.emoji_events_outlined),
+            selectedIcon: Icon(Icons.emoji_events),
+            label: 'Challenge',
           ),
           NavigationDestination(
-            icon: Icon(Icons.forum_outlined),
-            selectedIcon: Icon(Icons.forum),
-            label: 'Utayac',
+            icon: Icon(Icons.insights_outlined),
+            selectedIcon: Icon(Icons.insights),
+            label: 'Lab',
           ),
-          NavigationDestination(icon: Icon(Icons.percent), label: 'Odds Lab'),
+          NavigationDestination(
+            icon: Icon(Icons.sticky_note_2_outlined),
+            selectedIcon: Icon(Icons.sticky_note_2),
+            label: 'Notes',
+          ),
         ],
       ),
     );

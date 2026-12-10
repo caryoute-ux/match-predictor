@@ -430,7 +430,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 24),
           Text(
-            'Match data: football-data.org and API-Football. Cups: ESPN. Odds: OddsPapi. News: BBC Sport, ESPN, Sky Sports, The Guardian. Chat: DeepSeek (only Utayac). The agent is free: it uses math only.',
+            'Match data: football-data.org and API-Football. Cups: ESPN. Odds: OddsPapi. News: BBC Sport, ESPN, Sky Sports, The Guardian. AI: DeepSeek (only Ronin). Atlas is free: it uses math only.',
             style: hint,
           ),
         ],

@@ -207,6 +207,7 @@ class MatchRecord {
   String? bestWhy;
   String? feel; // agent's feeling: "label|text"
   String note;
+  bool? noteOk; // note checked in the news: true, false, null = not checked
   String? aiWhy;
   String? lesson;
   String? oddsFixtureId; // OddsPapi fixture id
@@ -230,6 +231,7 @@ class MatchRecord {
     this.bestWhy,
     this.feel,
     this.note = '',
+    this.noteOk,
     this.aiWhy,
     this.lesson,
     this.oddsFixtureId,
@@ -263,6 +265,7 @@ class MatchRecord {
     'bestWhy': bestWhy,
     'feel': feel,
     'note': note,
+    'nok': noteOk,
     'aiWhy': aiWhy,
     'lesson': lesson,
     'opf': oddsFixtureId,
@@ -293,6 +296,7 @@ class MatchRecord {
     bestWhy: j['bestWhy'],
     feel: j['feel'],
     note: j['note'] ?? '',
+    noteOk: j['nok'],
     aiWhy: j['aiWhy'],
     lesson: j['lesson'],
     oddsFixtureId: j['opf'],
@@ -353,9 +357,50 @@ class Combo {
   final DateTime created;
   List<ComboLeg> legs;
   double? odds;
-  String who; // 'you', 'utayac' or 'agent' ('' = old combo)
+  String who; // 'ronin', 'atlas' or 'you' (old: 'utayac', 'agent', 'high')
   String day; // like 2026-12-09
-  Combo(this.created, this.legs, {this.odds, this.who = '', this.day = ''});
+  String kind; // 'shield', 'power', 'singles', 'rocket' ('' = old combo)
+  double stake; // money on the slip (on each bet for singles)
+  String? note; // why the player chose this slip
+  Combo(
+    this.created,
+    this.legs, {
+    this.odds,
+    this.who = '',
+    this.day = '',
+    this.kind = '',
+    this.stake = 1,
+    this.note,
+  });
+
+  bool get singles => kind == 'singles';
+
+  /// Odds of one leg: the bookmaker's, else the fair odds of our chance.
+  static double legOdds(ComboLeg l) => l.odds ?? 1 / l.prob.clamp(0.02, 1);
+
+  double get totalOdds => legs.fold(1.0, (s, l) => s * legOdds(l));
+
+  /// Money won or lost so far: a combo pays stake x (odds - 1) or loses
+  /// the stake; singles count each bet alone. null = nothing settled yet.
+  double? get profit {
+    if (legs.isEmpty) return null;
+    if (singles) {
+      final done = legs.where((l) => l.won != null);
+      if (done.isEmpty) return null;
+      return done.fold<double>(
+        0,
+        (s, l) => s + (l.won! ? stake * (legOdds(l) - 1) : -stake),
+      );
+    }
+    final w = won;
+    if (w == null) return null;
+    return w ? stake * (totalOdds - 1) : -stake;
+  }
+
+  /// Money put on the slip (settled part only).
+  double get staked => singles
+      ? legs.where((l) => l.won != null).length * stake
+      : (won == null ? 0 : stake);
 
   double get prob => legs.fold(1.0, (s, l) => s * l.prob);
 
@@ -372,6 +417,9 @@ class Combo {
     'o': odds,
     'who': who,
     'day': day,
+    'k': kind,
+    'st': stake,
+    if (note != null) 'nt': note,
   };
   factory Combo.fromJson(Map<String, dynamic> j) => Combo(
     DateTime.parse(j['c']),
@@ -379,6 +427,9 @@ class Combo {
     odds: _d(j['o']),
     who: j['who'] ?? '',
     day: j['day'] ?? '',
+    kind: j['k'] ?? '',
+    stake: _d(j['st']) ?? 1,
+    note: j['nt'],
   );
 }
 
@@ -389,6 +440,10 @@ class Settings {
   String afKey; // API-Football
   String bookmaker;
   double lo, hi;
+  double agentLo, agentHi; // odds per bet for Ronin and Atlas
+  bool sameRange; // true = the same odds rule for you too
+  double rocketMax; // highest odds of one Rocket bet
+  double stake; // money on each slip, in dollars
   Map<String, bool> leagues;
   Settings({
     this.footballKey = '',
@@ -398,6 +453,11 @@ class Settings {
     this.bookmaker = '1xbet',
     this.lo = 1.2,
     this.hi = 2.2,
+    this.agentLo = 1.25,
+    this.agentHi = 1.8,
+    this.sameRange = false,
+    this.rocketMax = 3.0,
+    this.stake = 1,
     Map<String, bool>? leagues,
   }) : leagues = leagues ?? {for (final c in leagueCodes.keys) c: true};
 
@@ -409,6 +469,11 @@ class Settings {
     'bk': bookmaker,
     'lo': lo,
     'hi': hi,
+    'alo': agentLo,
+    'ahi': agentHi,
+    'same': sameRange,
+    'rmax': rocketMax,
+    'stake': stake,
     'lg': leagues,
   };
   factory Settings.fromJson(Map<String, dynamic> j) => Settings(
@@ -419,6 +484,11 @@ class Settings {
     bookmaker: bookmakers.contains(j['bk']) ? j['bk'] : '1xbet',
     lo: _d(j['lo']) ?? 1.2,
     hi: _d(j['hi']) ?? 2.2,
+    agentLo: _d(j['alo']) ?? 1.25,
+    agentHi: _d(j['ahi']) ?? 1.8,
+    sameRange: j['same'] ?? false,
+    rocketMax: _d(j['rmax']) ?? 3.0,
+    stake: _d(j['stake']) ?? 1,
     leagues: {
       for (final c in leagueCodes.keys)
         c: (j['lg'] as Map?)?[c] as bool? ?? true,
