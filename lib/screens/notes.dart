@@ -62,7 +62,7 @@ class _NotesScreenState extends State<NotesScreen> {
                       ),
                       const Text(
                         'Short info only: injuries, line-ups, rotation, weather. The app checks it in the news. Ronin reads every note; a checked missing player also changes the numbers.',
-                        style: TextStyle(fontSize: 12.5, color: Colors.white54),
+                        style: TextStyle(fontSize: 12.5, color: muted),
                       ),
                       const SizedBox(height: 10),
                       DropdownButtonFormField<int>(
@@ -143,7 +143,7 @@ class _NotesScreenState extends State<NotesScreen> {
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
-                    color: ok ? Colors.greenAccent : hot,
+                    color: ok ? good : hot,
                   ),
                 ),
                 IconButton(

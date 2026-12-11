@@ -202,9 +202,11 @@ String betLine(Bet b) => b.label;
 
 // ---------- Shared pieces of the new design ----------
 
-void openSettings(BuildContext context) =>
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+void openSettings(BuildContext context) => Navigator.of(context).push(
+  MaterialPageRoute(
+    builder: (c) => Theme(data: lightPage(c), child: const SettingsScreen()),
+  ),
+);
 
 /// The simple settings button for app bars.
 Widget settingsButton(BuildContext context) => IconButton(
@@ -225,43 +227,86 @@ class AppLogo extends StatelessWidget {
 class _LogoPainter extends CustomPainter {
   @override
   void paint(Canvas c, Size s) {
-    final u = s.width / 64;
-    final bg = RRect.fromRectAndRadius(
-      Offset.zero & s,
-      Radius.circular(15 * u),
-    );
-    c.drawRRect(bg, Paint()..color = pitch);
-    final ring = Paint()
-      ..color = ink
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4.5 * u;
-    c.drawCircle(Offset(30 * u, 32 * u), 18 * u, ring);
-    final pent = Path()
-      ..moveTo(30 * u, 22.5 * u)
-      ..lineTo(38.5 * u, 28.7 * u)
-      ..lineTo(35.3 * u, 38.7 * u)
-      ..lineTo(24.7 * u, 38.7 * u)
-      ..lineTo(21.5 * u, 28.7 * u)
-      ..close();
-    c.drawPath(pent, Paint()..color = ink);
-    final line = Path()
-      ..moveTo(12 * u, 50 * u)
-      ..lineTo(26 * u, 38 * u)
-      ..lineTo(34 * u, 43 * u)
-      ..lineTo(51 * u, 22 * u);
-    c.drawPath(
-      line,
+    final u = s.width / 120;
+    final rect = Offset.zero & s;
+    final bg = RRect.fromRectAndRadius(rect, Radius.circular(27 * u));
+    c.drawRRect(
+      bg,
       Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 5 * u
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF3D8BFF), Color(0xFF0B3AA8)],
+        ).createShader(rect),
+    );
+    // Ball.
+    final ball = Offset(54 * u, 64 * u);
+    c.drawCircle(
+      ball + Offset(0, 3 * u),
+      31 * u,
+      Paint()..color = const Color(0x55001A4D),
     );
     c.drawCircle(
-      Offset(52 * u, 21 * u),
-      4.5 * u,
-      Paint()..color = Colors.white,
+      ball,
+      31 * u,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-0.25, -0.35),
+          colors: const [Colors.white, Color(0xFFEEF2F8), Color(0xFFC9D3E3)],
+          stops: const [0, 0.75, 1],
+        ).createShader(Rect.fromCircle(center: ball, radius: 31 * u)),
+    );
+    const dark = Color(0xFF13213F);
+    final pent = Path()
+      ..moveTo(54 * u, 49 * u)
+      ..lineTo(66.4 * u, 58 * u)
+      ..lineTo(61.7 * u, 72.6 * u)
+      ..lineTo(46.3 * u, 72.6 * u)
+      ..lineTo(41.6 * u, 58 * u)
+      ..close();
+    c.drawPath(pent, Paint()..color = dark);
+    final seams = Paint()
+      ..color = dark
+      ..strokeWidth = 2.2 * u
+      ..style = PaintingStyle.stroke;
+    for (final (a, b) in [
+      ((54.0, 49.0), (54.0, 36.0)),
+      ((66.4, 58.0), (79.0, 53.0)),
+      ((61.7, 72.6), (69.0, 84.0)),
+      ((46.3, 72.6), (39.0, 84.0)),
+      ((41.6, 58.0), (29.0, 53.0)),
+    ]) {
+      c.drawLine(Offset(a.$1 * u, a.$2 * u), Offset(b.$1 * u, b.$2 * u), seams);
+    }
+    // Arrow going up.
+    final arrow = Path()
+      ..moveTo(20 * u, 96 * u)
+      ..lineTo(46 * u, 72 * u)
+      ..lineTo(60 * u, 82 * u)
+      ..lineTo(88 * u, 48 * u);
+    final paintArrow = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.bottomLeft,
+        end: Alignment.topRight,
+        colors: [Color(0xFFFF8A1F), Color(0xFFFFB347)],
+      ).createShader(rect)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 10 * u
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    c.drawPath(arrow, paintArrow);
+    final head = Path()
+      ..moveTo(76 * u, 38 * u)
+      ..lineTo(96 * u, 34 * u)
+      ..lineTo(93 * u, 54 * u)
+      ..close();
+    c.drawPath(
+      head,
+      Paint()
+        ..color = const Color(0xFFFFB347)
+        ..strokeJoin = StrokeJoin.round
+        ..strokeWidth = 4 * u
+        ..style = PaintingStyle.fill,
     );
   }
 
@@ -298,7 +343,11 @@ class Heading extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              fontSize: 21,
+              fontWeight: FontWeight.w800,
+              color: onNavy(context) ? Colors.white : null,
+            ),
           ),
         ),
         ?trailing,
@@ -316,7 +365,12 @@ class Hint extends StatelessWidget {
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: Text(
       text,
-      style: TextStyle(fontSize: 13.5, color: Theme.of(context).hintColor),
+      style: TextStyle(
+        fontSize: 13.5,
+        color: onNavy(context)
+            ? const Color(0xFFB8C6E3)
+            : Theme.of(context).hintColor,
+      ),
     ),
   );
 }
@@ -329,13 +383,18 @@ class InfoBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     width: double.infinity,
-    margin: const EdgeInsets.only(top: 6),
+    margin: const EdgeInsets.only(top: 6, bottom: 6),
     padding: const EdgeInsets.all(12),
     decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.10),
+      // Solid light colour: easy to read on the navy page and on white.
+      color: Color.alphaBlend(color.withValues(alpha: 0.12), Colors.white),
+      border: Border.all(color: color.withValues(alpha: 0.6)),
       borderRadius: BorderRadius.circular(12),
     ),
-    child: child,
+    child: DefaultTextStyle.merge(
+      style: const TextStyle(color: Color(0xFF0C0C0E)),
+      child: child,
+    ),
   );
 }
 

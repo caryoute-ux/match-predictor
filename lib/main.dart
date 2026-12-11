@@ -10,15 +10,32 @@ import 'screens/notes.dart';
 import 'store.dart';
 import 'widgets.dart';
 
-const pitch = Color(0xFFFF7A1A); // orange: the main colour
-const pitchDark = Color(0xFF9A4A12);
-const hot = Color(0xFFFFB066); // light orange
-const youBlue = Color(0xFFF5F5F5); // you: white
-const ourPurple = Color(0xFF4FB3FF); // Atlas: blue
-const ink = Color(0xFF0C0C0E); // black background
-const card = Color(0xFF16161A);
-const card2 = Color(0xFF1E1E23);
-const line = Color(0xFF2A2A31);
+const pitch = Color(0xFFF26A00); // orange: odds, dates, selected tab
+const pitchDark = Color(0xFFB34A00);
+const hot = Color(0xFFD95F00); // darker orange for text on white
+const youBlue = Color(0xFF0C0C0E); // you: black
+const ourPurple = Color(0xFF2F7BFF); // Atlas: blue
+const ink = Color(0xFF0E1C3A); // navy page
+const navyBar = Color(0xFF0A1530); // top and bottom bars
+const navyChip = Color(0xFF16294F);
+const navyText = Color(0xFF9CC2FF); // titles on the navy page
+const card = Colors.white;
+const card2 = Color(0xFFEEF2FA);
+const line = Color(0xFFDDE3EF);
+const muted = Color(0xFF6B7280);
+const muted2 = Color(0xFF4B5563);
+const faint = Color(0xFF9AA3B2);
+const softBg = Color(0xFFF3F5FA); // light page (Settings, match page)
+const good = Color(0xFF12A150);
+const bad = Color(0xFFE5383B);
+
+/// A light page (for Settings and the match page).
+ThemeData lightPage(BuildContext c) =>
+    Theme.of(c).copyWith(scaffoldBackgroundColor: softBg);
+
+/// true when the page behind a widget is the navy one.
+bool onNavy(BuildContext c) =>
+    Theme.of(c).scaffoldBackgroundColor.computeLuminance() < 0.2;
 
 /// Set by the build: --dart-define=APP_VERSION=1.0.12
 const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
@@ -31,17 +48,17 @@ Future<void> main() async {
 
 ThemeData _theme() {
   final scheme = ColorScheme.fromSeed(
-    seedColor: pitch,
-    brightness: Brightness.dark,
-    primary: pitch,
-    onPrimary: Colors.black,
-    secondary: hot,
-    tertiary: hot,
-    surface: ink,
-    onSurface: const Color(0xFFF5F5F5),
-    surfaceContainerLowest: ink,
-    surfaceContainerLow: card,
-    surfaceContainer: card,
+    seedColor: ourPurple,
+    brightness: Brightness.light,
+    primary: ourPurple,
+    onPrimary: Colors.white,
+    secondary: pitch,
+    tertiary: pitch,
+    surface: Colors.white,
+    onSurface: const Color(0xFF0C0C0E),
+    surfaceContainerLowest: Colors.white,
+    surfaceContainerLow: Colors.white,
+    surfaceContainer: Colors.white,
     surfaceContainerHigh: card2,
     surfaceContainerHighest: card2,
     outlineVariant: line,
@@ -51,59 +68,84 @@ ThemeData _theme() {
     useMaterial3: true,
     scaffoldBackgroundColor: ink,
     cardTheme: const CardThemeData(
-      color: card,
+      color: Colors.white,
       surfaceTintColor: Colors.transparent,
+      elevation: 0,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.all(Radius.circular(14)),
-        side: BorderSide(color: line),
+        borderRadius: BorderRadius.all(Radius.circular(16)),
       ),
     ),
     dividerTheme: const DividerThemeData(color: line),
     appBarTheme: const AppBarTheme(
-      backgroundColor: ink,
+      backgroundColor: navyBar,
       foregroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
     ),
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: card,
-      indicatorColor: pitch.withValues(alpha: 0.18),
+      backgroundColor: navyBar,
+      indicatorColor: pitch.withValues(alpha: 0.22),
       iconTheme: WidgetStateProperty.resolveWith(
         (s) => IconThemeData(
-          color: s.contains(WidgetState.selected) ? pitch : Colors.white60,
+          color: s.contains(WidgetState.selected)
+              ? const Color(0xFFFF9A3D)
+              : const Color(0xFF8EA3C8),
         ),
       ),
       labelTextStyle: WidgetStateProperty.resolveWith(
         (s) => TextStyle(
           fontSize: 12,
-          color: s.contains(WidgetState.selected) ? pitch : Colors.white60,
+          color: s.contains(WidgetState.selected)
+              ? const Color(0xFFFF9A3D)
+              : const Color(0xFF8EA3C8),
           fontWeight: s.contains(WidgetState.selected)
               ? FontWeight.w700
               : FontWeight.w500,
         ),
       ),
     ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? pitch : navyChip,
+        ),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? Colors.white
+              : const Color(0xFFDBE6FF),
+        ),
+        side: const WidgetStatePropertyAll(
+          BorderSide(color: Color(0xFF23396A)),
+        ),
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: navyChip,
+      selectedColor: ourPurple,
+      side: const BorderSide(color: Color(0xFF23396A)),
+      labelStyle: const TextStyle(
+        color: Colors.white,
+        fontWeight: FontWeight.w600,
+      ),
+      checkmarkColor: Colors.white,
+    ),
     tabBarTheme: const TabBarThemeData(
-      labelColor: pitch,
-      unselectedLabelColor: Colors.white60,
+      labelColor: Colors.white,
+      unselectedLabelColor: Color(0xFF8EA3C8),
       indicatorColor: pitch,
       dividerColor: Colors.transparent,
     ),
-    chipTheme: ChipThemeData(
-      backgroundColor: card2,
-      selectedColor: pitch,
-      side: const BorderSide(color: line),
-      labelStyle: WidgetStateTextStyle.resolveWith(
-        (s) => TextStyle(
-          color: s.contains(WidgetState.selected) ? Colors.black : Colors.white,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      checkmarkColor: Colors.black,
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+    ),
+    dialogTheme: const DialogThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: pitch,
-        foregroundColor: Colors.black,
+        foregroundColor: Colors.white,
         minimumSize: const Size(48, 48),
       ),
     ),
@@ -122,7 +164,7 @@ class PredictorApp extends StatelessWidget {
     debugShowCheckedModeBanner: false,
     theme: _theme(),
     darkTheme: _theme(),
-    themeMode: ThemeMode.dark,
+    themeMode: ThemeMode.light,
     home: const Home(),
   );
 }

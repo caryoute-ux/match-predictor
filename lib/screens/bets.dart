@@ -90,13 +90,10 @@ class _BetsScreenState extends State<BetsScreen> {
                 style: TextStyle(
                   fontWeight: FontWeight.w800,
                   fontSize: 15,
-                  color: on ? playerColor(p) : Colors.white70,
+                  color: on ? playerColor(p) : muted2,
                 ),
               ),
-              Text(
-                sub,
-                style: const TextStyle(fontSize: 11, color: Colors.white54),
-              ),
+              Text(sub, style: const TextStyle(fontSize: 11, color: muted)),
             ],
           ),
         ),
@@ -124,7 +121,7 @@ class _BetsScreenState extends State<BetsScreen> {
                   ),
                   Text(
                     '${s.sameRange ? 'Same rule for all three' : 'Rule for Ronin and Atlas'} · stake ${money(s.stake, sign: false)} per slip · Rocket bets up to ${s.rocketMax.toStringAsFixed(2)}',
-                    style: const TextStyle(fontSize: 12, color: Colors.white54),
+                    style: const TextStyle(fontSize: 12, color: muted),
                   ),
                 ],
               ),
@@ -372,7 +369,7 @@ class MarketPicker extends StatelessWidget {
         ),
         Text(
           'Tap a bet to add it. Odds outside ${lo.toStringAsFixed(2)}–${hi.toStringAsFixed(2)} are grey. ≈ = no bookmaker odds yet.',
-          style: const TextStyle(fontSize: 12.5, color: Colors.white54),
+          style: const TextStyle(fontSize: 12.5, color: muted),
         ),
         for (final sec in p.sections) ...[
           Padding(
@@ -491,19 +488,13 @@ class SlipCard extends StatelessWidget {
                       ),
                       Text(
                         sub,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.white54,
-                        ),
+                        style: const TextStyle(fontSize: 12, color: muted),
                       ),
                     ],
                   ),
                 ),
                 if (profit != null)
-                  _tag(
-                    money(profit),
-                    profit >= 0 ? Colors.greenAccent : Colors.redAccent,
-                  )
+                  _tag(money(profit), profit >= 0 ? good : bad)
                 else if (locked)
                   _tag('Playing', hot),
               ],
@@ -517,7 +508,7 @@ class SlipCard extends StatelessWidget {
                       : (who == 'ronin'
                             ? 'Ronin has no slip here yet.'
                             : 'Atlas found nothing good enough today.'),
-                  style: const TextStyle(color: Colors.white54),
+                  style: const TextStyle(color: muted),
                 ),
               ),
             for (final l in legs) _leg(l, c!, locked),
@@ -527,7 +518,7 @@ class SlipCard extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   '💬 ${c.note}',
-                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  style: const TextStyle(fontSize: 13, color: muted2),
                 ),
               ),
             if (onAdd != null && !locked)
@@ -576,7 +567,7 @@ class SlipCard extends StatelessWidget {
                 ),
                 Text(
                   '${l.matchName} · ${pct(l.prob)}',
-                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  style: const TextStyle(fontSize: 12, color: muted),
                 ),
               ],
             ),
@@ -595,7 +586,7 @@ class SlipCard extends StatelessWidget {
               key: Key('del:${l.matchId}:${l.marketId}'),
               visualDensity: VisualDensity.compact,
               onPressed: () => app.removeFromSlip(c, l),
-              icon: const Icon(Icons.close, color: Colors.redAccent, size: 20),
+              icon: const Icon(Icons.close, color: bad, size: 20),
             ),
         ],
       ),
@@ -611,7 +602,7 @@ class SlipCard extends StatelessWidget {
             b,
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
           ),
-          Text(a, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+          Text(a, style: const TextStyle(fontSize: 11, color: muted)),
         ],
       ),
     );
@@ -658,7 +649,7 @@ class SlipCard extends StatelessWidget {
           padding: EdgeInsets.only(top: 6),
           child: Text(
             '≈ Some odds are estimated: no bookmaker price yet.',
-            style: TextStyle(fontSize: 12, color: Colors.white54),
+            style: TextStyle(fontSize: 12, color: muted),
           ),
         ),
     ];

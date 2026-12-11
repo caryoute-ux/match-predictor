@@ -71,7 +71,7 @@ class TeamPage extends StatelessWidget {
               _stake(r.fx.home, sa),
               _stake(r.fx.away, sb),
               InfoBox(
-                color: d.level == 0 ? pitch : hot,
+                color: d.level == 0 ? good : hot,
                 child: Text.rich(
                   TextSpan(
                     children: [
@@ -251,7 +251,7 @@ class TeamPage extends StatelessWidget {
             children: [
               TextSpan(
                 text: s.label,
-                style: TextStyle(color: s.risky ? hot : pitch),
+                style: TextStyle(color: s.risky ? hot : good),
               ),
             ],
           ),
@@ -319,7 +319,7 @@ class TeamPage extends StatelessWidget {
     if (t.games.isEmpty) return [const Hint('No games loaded yet.')];
     final hint = TextStyle(color: Theme.of(context).hintColor, fontSize: 12);
     Color col(int f, int a) =>
-        f > a ? pitch : (f == a ? Colors.grey : Colors.red);
+        f > a ? good : (f == a ? Colors.grey : Colors.red);
     Widget cell(int? f, int? a) => f == null || a == null
         ? const Text('–', textAlign: TextAlign.center)
         : Container(
@@ -447,7 +447,7 @@ class TeamPage extends StatelessWidget {
   }) {
     final c = neutral
         ? Colors.grey
-        : (res == 'W' ? pitch : (res == 'D' ? Colors.grey : Colors.red));
+        : (res == 'W' ? good : (res == 'D' ? Colors.grey : Colors.red));
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8),
       decoration: BoxDecoration(

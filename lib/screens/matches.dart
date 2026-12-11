@@ -180,7 +180,9 @@ class _MatchesScreenState extends State<MatchesScreen> {
           child: CircularProgressIndicator(strokeWidth: 2),
         ),
         const SizedBox(width: 10),
-        Expanded(child: Text(app.status)),
+        Expanded(
+          child: Text(app.status, style: const TextStyle(color: Colors.white)),
+        ),
       ],
     ),
   );
@@ -193,7 +195,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Material(
-        color: on ? Colors.white : Colors.white.withValues(alpha: 0.13),
+        color: on ? pitch : navyChip,
         borderRadius: BorderRadius.circular(14),
         child: InkWell(
           key: Key('day:$d'),
@@ -209,7 +211,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
                   d == 0 ? 'Today' : w[date.weekday - 1],
                   style: TextStyle(
                     fontSize: 12,
-                    color: on ? pitch : Colors.white70,
+                    color: on ? Colors.white : const Color(0xFF8EA3C8),
                   ),
                 ),
                 Text(
@@ -218,7 +220,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
                     fontSize: 20,
                     height: 1.15,
                     fontWeight: FontWeight.w800,
-                    color: on ? pitch : Colors.white,
+                    color: Colors.white,
                   ),
                 ),
                 Container(
@@ -248,10 +250,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
             padding: const EdgeInsets.fromLTRB(2, 16, 0, 6),
             child: Text(
               r.fx.compName,
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                color: Theme.of(context).hintColor,
-              ),
+              style: TextStyle(fontWeight: FontWeight.w700, color: navyText),
             ),
           ),
         );
@@ -269,9 +268,14 @@ class _MatchesScreenState extends State<MatchesScreen> {
       child: InkWell(
         key: Key('match:${r.fx.id}'),
         borderRadius: BorderRadius.circular(12),
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => TeamPage(matchId: r.fx.id))),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (c) => Theme(
+              data: lightPage(c),
+              child: TeamPage(matchId: r.fx.id),
+            ),
+          ),
+        ),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -368,9 +372,9 @@ class _MatchesScreenState extends State<MatchesScreen> {
     return [
       Row(
         children: [
-          seg(p.home, pitch),
+          seg(p.home, ourPurple),
           seg(p.draw, Colors.grey.shade400),
-          seg(p.away, Colors.white70),
+          seg(p.away, faint),
         ],
       ),
       const SizedBox(height: 6),

@@ -129,9 +129,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
               style: TextStyle(
                 fontSize: 22,
                 fontWeight: FontWeight.w900,
-                color: m.$1 > 0
-                    ? Colors.greenAccent
-                    : (m.$1 < 0 ? Colors.redAccent : Colors.white),
+                color: m.$1 > 0 ? good : (m.$1 < 0 ? bad : Colors.black),
               ),
             ),
           ),
@@ -140,7 +138,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
                 ? 'no result yet'
                 : 'staked ${money(m.$2, sign: false)} · ${m.$3}/${m.$4} won',
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 11, color: Colors.white54),
+            style: const TextStyle(fontSize: 11, color: muted),
           ),
         ],
       ),
@@ -172,7 +170,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
                   children: [
                     const Text(
                       'Player',
-                      style: TextStyle(fontSize: 12, color: Colors.white54),
+                      style: TextStyle(fontSize: 12, color: muted),
                     ),
                     for (final k in AppState.slipKinds)
                       Text(slipNames[k]!.$1, textAlign: TextAlign.center),
@@ -258,7 +256,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
                         e.value[p]?.label ?? 'No pick',
                         style: TextStyle(
                           fontSize: 13,
-                          color: e.value[p] == null ? Colors.white38 : null,
+                          color: e.value[p] == null ? faint : null,
                         ),
                       ),
                     ),
@@ -346,8 +344,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
                 ),
               ],
             ),
-            if (n > 0 && who != 'you')
-              bar('Said it would win', said, Colors.white38),
+            if (n > 0 && who != 'you') bar('Said it would win', said, faint),
             if (n > 0) bar('Really won', won, playerColor(who)),
             const SizedBox(height: 8),
             Text('Honesty check: $cal', style: const TextStyle(fontSize: 13)),
@@ -355,12 +352,12 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
               const SizedBox(height: 6),
               Text(
                 'Best type: ${gaps.first.key} (${signedPct(gaps.first.value.$2)} vs expected)',
-                style: const TextStyle(fontSize: 13, color: Colors.greenAccent),
+                style: const TextStyle(fontSize: 13, color: good),
               ),
               if (gaps.length > 1)
                 Text(
                   'Worst type: ${gaps.last.key} (${signedPct(gaps.last.value.$2)} vs expected)',
-                  style: const TextStyle(fontSize: 13, color: Colors.redAccent),
+                  style: const TextStyle(fontSize: 13, color: bad),
                 ),
             ],
           ],
@@ -392,10 +389,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
             if (lost.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 8),
-                child: Text(
-                  'No lost bet yet.',
-                  style: TextStyle(color: Colors.white54),
-                ),
+                child: Text('No lost bet yet.', style: TextStyle(color: muted)),
               ),
             for (final (c, l) in lost) ...[
               const Divider(height: 18),
@@ -405,11 +399,11 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
               ),
               Text(
                 '${slipNames[c.kind]?.$1 ?? ''} ${l.label} · ${Combo.legOdds(l).toStringAsFixed(2)} · said ${pct(l.prob)}',
-                style: const TextStyle(fontSize: 13, color: Colors.white70),
+                style: const TextStyle(fontSize: 13, color: muted2),
               ),
               Text(
                 'Why: ${app.whyLost(l)}',
-                style: const TextStyle(fontSize: 13, color: Colors.white70),
+                style: const TextStyle(fontSize: 13, color: muted2),
               ),
               Text(
                 '↳ ${app.fixFor(app.whyLost(l))}',
@@ -420,7 +414,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
               const Divider(height: 18),
               const Text(
                 'Corrections in use (15 bets or more of a type)',
-                style: TextStyle(fontSize: 13, color: Colors.white54),
+                style: TextStyle(fontSize: 13, color: muted),
               ),
               for (final e in corr.entries)
                 Text(
@@ -461,14 +455,14 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
             ),
             Text(
               '${players[who]} also learns from the others. Only lessons are shared, never the picks.',
-              style: const TextStyle(fontSize: 12.5, color: Colors.white54),
+              style: const TextStyle(fontSize: 12.5, color: muted),
             ),
             if (others.isEmpty && all.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 8),
                 child: Text(
                   'No lessons yet: they come with finished bets.',
-                  style: TextStyle(color: Colors.white54),
+                  style: TextStyle(color: muted),
                 ),
               ),
             for (final (p, l) in others) ...[
@@ -489,7 +483,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
               const Divider(height: 18),
               const Text(
                 'All three players together',
-                style: TextStyle(fontSize: 13, color: Colors.white54),
+                style: TextStyle(fontSize: 13, color: muted),
               ),
               for (final e in all.take(4))
                 Text(

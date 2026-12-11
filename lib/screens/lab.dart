@@ -61,10 +61,7 @@ class LabScreen extends StatelessWidget {
                   if (tag != null)
                     Text(
                       tag,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white54,
-                      ),
+                      style: const TextStyle(fontSize: 12, color: muted),
                     ),
                 ],
               ),
@@ -77,10 +74,7 @@ class LabScreen extends StatelessWidget {
 
   static Widget _note(String t) => Padding(
     padding: const EdgeInsets.only(top: 6),
-    child: Text(
-      t,
-      style: const TextStyle(fontSize: 12.5, color: Colors.white54),
-    ),
+    child: Text(t, style: const TextStyle(fontSize: 12.5, color: muted)),
   );
 
   static Widget _legend(List<(String, Color)> items) => Padding(
@@ -167,7 +161,7 @@ class LabScreen extends StatelessWidget {
           ),
         ),
         _legend([
-          ('Bookmaker says', Colors.white24),
+          ('Bookmaker says', Color(0xFFC9D0DD)),
           ('Really won (old seasons)', pitch),
           for (final p in AppState.players) ('● ${players[p]}', playerColor(p)),
         ]),
@@ -195,7 +189,7 @@ class LabScreen extends StatelessWidget {
               children: [
                 const Text(
                   'Pick type',
-                  style: TextStyle(fontSize: 12, color: Colors.white54),
+                  style: TextStyle(fontSize: 12, color: muted),
                 ),
                 for (final p in AppState.players)
                   Text(
@@ -235,7 +229,7 @@ class LabScreen extends StatelessWidget {
       return const Text(
         '–',
         textAlign: TextAlign.center,
-        style: TextStyle(color: Colors.white38),
+        style: TextStyle(color: faint),
       );
     }
     final r = x.$1 / x.$2;
@@ -256,9 +250,7 @@ class LabScreen extends StatelessWidget {
             '${pct(r)} (${x.$2})',
             style: TextStyle(
               fontSize: 11,
-              color: r >= 0.65
-                  ? Colors.greenAccent
-                  : (r < 0.5 ? Colors.redAccent : null),
+              color: r >= 0.65 ? good : (r < 0.5 ? bad : null),
             ),
           ),
         ],
@@ -271,7 +263,7 @@ class LabScreen extends StatelessWidget {
     const cuts = [0.5, 0.6, 0.7, 0.8, 0.9, 1.01];
     final labels = ['50%', '60%', '70%', '80%', '90%'];
     final series = <(List<double>, Color, bool)>[
-      ([0.55, 0.65, 0.75, 0.85, 0.95], Colors.white38, true),
+      ([0.55, 0.65, 0.75, 0.85, 0.95], faint, true),
     ];
     var enough = false;
     for (final p in ['ronin', 'atlas']) {
@@ -315,7 +307,7 @@ class LabScreen extends StatelessWidget {
           ),
         ),
         _legend([
-          ('Perfect', Colors.white38),
+          ('Perfect', faint),
           ('Ronin', playerColor('ronin')),
           ('Atlas', playerColor('atlas')),
         ]),
@@ -359,7 +351,7 @@ class LabScreen extends StatelessWidget {
         Text(l, style: const TextStyle(fontWeight: FontWeight.w600)),
         Text(
           '$n · ${o.toStringAsFixed(2)} → ${p.toStringAsFixed(2)} · ${p < o ? 'money coming in' : 'money going out'}',
-          style: const TextStyle(fontSize: 12, color: Colors.white54),
+          style: const TextStyle(fontSize: 12, color: muted),
         ),
         const SizedBox(height: 3),
         Row(
@@ -371,7 +363,7 @@ class LabScreen extends StatelessWidget {
                 child: Container(
                   height: 7,
                   decoration: BoxDecoration(
-                    color: p < o ? Colors.greenAccent : Colors.redAccent,
+                    color: p < o ? good : bad,
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
@@ -382,10 +374,7 @@ class LabScreen extends StatelessWidget {
               child: Text(
                 '${p < o ? '▼' : '▲'} ${(((p - o) / o).abs() * 100).round()}%',
                 textAlign: TextAlign.right,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: p < o ? Colors.greenAccent : Colors.redAccent,
-                ),
+                style: TextStyle(fontSize: 12, color: p < o ? good : bad),
               ),
             ),
           ],
@@ -421,7 +410,7 @@ class LabScreen extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  color: won < said ? Colors.redAccent : Colors.greenAccent,
+                  color: won < said ? bad : good,
                 ),
               ),
             ],
@@ -434,14 +423,14 @@ class LabScreen extends StatelessWidget {
                 child: LinearProgressIndicator(
                   value: won,
                   minHeight: 7,
-                  color: won < said ? Colors.redAccent : pitch,
+                  color: won < said ? bad : pitch,
                   backgroundColor: card2,
                 ),
               ),
               Positioned.fill(
                 child: Align(
                   alignment: Alignment(said * 2 - 1, 0),
-                  child: Container(width: 2, height: 11, color: Colors.white),
+                  child: Container(width: 2, height: 11, color: Colors.black),
                 ),
               ),
             ],
@@ -508,13 +497,7 @@ class LabScreen extends StatelessWidget {
                       t,
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
-                    Text(
-                      s,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white54,
-                      ),
-                    ),
+                    Text(s, style: const TextStyle(fontSize: 12, color: muted)),
                   ],
                 ),
               ),
@@ -523,7 +506,7 @@ class LabScreen extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w800,
-                  color: lv >= 2 ? Colors.redAccent : hot,
+                  color: lv >= 2 ? bad : hot,
                 ),
               ),
             ],
@@ -578,7 +561,7 @@ class LineChart extends CustomPainter {
         Offset(pl, y(0)),
         Offset(s.width - 4, y(0)),
         Paint()
-          ..color = Colors.white38
+          ..color = faint
           ..strokeWidth = 1,
       );
     }
@@ -614,7 +597,7 @@ class LineChart extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: t,
-        style: const TextStyle(fontSize: 10, color: Colors.white54),
+        style: const TextStyle(fontSize: 10, color: muted),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -659,7 +642,7 @@ class ZoneChart extends CustomPainter {
       final r = const Radius.circular(3);
       c.drawRRect(
         RRect.fromLTRBR(x0, y(said), x0 + bw, y(0), r),
-        Paint()..color = Colors.white24,
+        Paint()..color = Color(0xFFC9D0DD),
       );
       c.drawRRect(
         RRect.fromLTRBR(x0 + bw + 3, y(won), x0 + 2 * bw + 3, y(0), r),
